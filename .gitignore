@@ -1,0 +1,13 @@
+# Secrets
+.env
+
+# Generated audio capture
+temp_input.wav
+*.wav
+
+# Python environments & cache
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class

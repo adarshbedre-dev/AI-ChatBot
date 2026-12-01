@@ -1,0 +1,393 @@
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+#include <string.h>
+
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 64
+#define OLED_ADDR 0x3C
+#define BTN_PIN 2
+
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
+
+enum BotState : uint8_t {
+  STATE_READY,
+  STATE_LISTENING,
+  STATE_THINKING,
+  STATE_SPEAKING,
+  STATE_ERROR
+};
+
+BotState currentState = STATE_READY;
+bool lastBtnState = HIGH;
+
+char serialBuf[120];
+uint8_t serialIdx = 0;
+char bodyBuf[104] = "";
+
+int16_t curSlide = 0;     // 0 = centered big eyes, 100 = compact top eyes
+int16_t targetSlide = 0;
+bool needsRedraw = true;
+bool mouthOpen = false;
+
+unsigned long lastAnimMs = 0;
+unsigned long nextBlinkMs = 2600;
+uint8_t animPhase = 0;
+
+unsigned long lastReleaseTime = 0;
+unsigned long lastPressTime = 0;
+const unsigned long releaseCooldown = 700; // ms - lets 10k + 100uF RC circuit finish charging
+const unsigned long pressDebounce = 30;    // ms - basic press debounce
+
+static int16_t lerpInt(int16_t a, int16_t b, int16_t t) {
+  return a + ((b - a) * t) / 100;
+}
+
+void printWrapped(const char* text, uint8_t maxCols, uint8_t maxRows) {
+  uint8_t col = 0;
+  uint8_t row = 0;
+  const char* p = text;
+
+  while (*p != '\0' && row < maxRows) {
+    if (*p == '\n' || *p == '\t') {
+      display.write('\n');
+      col = 0;
+      row++;
+      p++;
+      continue;
+    }
+
+    while (*p == ' ') {
+      p++;
+    }
+    if (*p == '\0' || *p == '\n' || *p == '\t') {
+      continue;
+    }
+
+    const char* wordStart = p;
+    uint8_t wordLen = 0;
+    while (*p != '\0' && *p != ' ' && *p != '\n' && *p != '\t') {
+      p++;
+      wordLen++;
+    }
+
+    if (col > 0 && (col + 1 + wordLen) > maxCols) {
+      display.write('\n');
+      col = 0;
+      row++;
+      if (row >= maxRows) {
+        break;
+      }
+    }
+
+    if (col > 0) {
+      display.write(' ');
+      col++;
+    }
+
+    for (uint8_t k = 0; k < wordLen; k++) {
+      if (col >= maxCols) {
+        display.write('\n');
+        col = 0;
+        row++;
+        if (row >= maxRows) {
+          break;
+        }
+      }
+      display.write(wordStart[k]);
+      col++;
+    }
+  }
+}
+
+void setBodyText(const char* msg) {
+  strncpy(bodyBuf, msg, sizeof(bodyBuf) - 1);
+  bodyBuf[sizeof(bodyBuf) - 1] = '\0';
+}
+
+void drawEmoFrame() {
+  display.clearDisplay();
+
+  // Interpolate eye geometry smoothly between centered (0) and top (100)
+  int16_t lx = lerpInt(22, 38, curSlide);
+  int16_t rx = lerpInt(72, 74, curSlide);
+  int16_t ey = lerpInt(15, 2, curSlide);
+  int16_t ew = lerpInt(34, 16, curSlide);
+  int16_t eh = lerpInt(34, 14, curSlide);
+  int16_t er = lerpInt(8, 4, curSlide);
+
+  int8_t dx = 0;
+  int8_t dy = 0;
+  int16_t lh = eh;
+  int16_t rh = eh;
+
+  if (currentState == STATE_READY && curSlide == 0) {
+    if (animPhase == 1) {
+      lh = 10;
+      rh = 10;
+    } else if (animPhase == 2) {
+      lh = 3;
+      rh = 3;
+    } else if (animPhase == 3) {
+      dx = -5;
+    } else if (animPhase == 4) {
+      dx = 5;
+    }
+  } else if (currentState == STATE_THINKING && curSlide < 30) {
+    dy = -3;
+    dx = (animPhase % 2 == 0) ? -5 : 5;
+    // Slight curious squint on one eye while thinking
+    if (animPhase % 2 == 0) {
+      lh = (eh * 3) / 4;
+    } else {
+      rh = (eh * 3) / 4;
+    }
+  }
+
+  int16_t ly = ey + (eh - lh) / 2 + dy;
+  int16_t ry = ey + (eh - rh) / 2 + dy;
+
+  display.fillRoundRect(lx + dx, ly, ew, lh, er, SSD1306_WHITE);
+  display.fillRoundRect(rx + dx, ry, ew, rh, er, SSD1306_WHITE);
+
+  // Cute eye expression overlays when centered
+  if (currentState == STATE_THINKING && curSlide < 30) {
+    // Subtle angled thinking brow on the squinted eye
+    if (animPhase % 2 == 0) {
+      display.fillTriangle(lx + dx, ly, lx + dx + ew, ly, lx + dx, ly + 6, SSD1306_BLACK);
+    } else {
+      display.fillTriangle(rx + dx, ry, rx + dx + ew, ry, rx + dx + ew, ry + 6, SSD1306_BLACK);
+    }
+    // 3 animated thinking dots along the bottom
+    for (uint8_t d = 0; d < 3; d++) {
+      uint8_t dotR = (d == (animPhase % 3)) ? 3 : 1;
+      display.fillCircle(52 + d * 12, 57, dotR, SSD1306_WHITE);
+    }
+  } else if (currentState == STATE_ERROR && curSlide < 30) {
+    // Slanted sad/oops brows
+    display.fillTriangle(lx, ly, lx + ew, ly, lx + ew, ly + 8, SSD1306_BLACK);
+    display.fillTriangle(rx, ry, rx + ew, ry, rx, ry + 8, SSD1306_BLACK);
+    display.setTextColor(SSD1306_WHITE);
+    display.setTextSize(1);
+    display.setTextWrap(false);
+    display.setCursor(0, 54);
+    printWrapped(bodyBuf, 21, 1);
+  }
+
+  // Lower content area once eyes have slid near top
+  if (curSlide >= 65) {
+    if (currentState == STATE_LISTENING) {
+      // Animated cute voice bars + Listening label
+      uint8_t base = animPhase % 4;
+      for (uint8_t b = 0; b < 5; b++) {
+        uint8_t bh = 6 + (((b + base) % 3) * 6);
+        int16_t bx = 46 + b * 8;
+        int16_t by = 36 - bh / 2;
+        display.fillRoundRect(bx, by, 4, bh, 2, SSD1306_WHITE);
+      }
+      display.setTextColor(SSD1306_WHITE);
+      display.setTextSize(1);
+      display.setTextWrap(false);
+      display.setCursor(28, 52);
+      display.print(F("Listening..."));
+    } else if (currentState == STATE_SPEAKING) {
+      // Tiny animated talking mouth between top eyes
+      if (mouthOpen) {
+        display.fillRoundRect(59, 7, 10, 6, 3, SSD1306_WHITE);
+      } else {
+        display.fillRoundRect(60, 10, 8, 2, 1, SSD1306_WHITE);
+      }
+      // Live voice-synced subtitle trail
+      display.setTextColor(SSD1306_WHITE);
+      display.setTextSize(1);
+      display.setTextWrap(false);
+      display.setCursor(0, 22);
+      printWrapped(bodyBuf, 21, 4);
+    }
+  }
+
+  display.display();
+}
+
+void transitionTo(BotState nextState, const char* msg) {
+  bool stateChanged = (nextState != currentState);
+  currentState = nextState;
+
+  if (nextState == STATE_LISTENING || nextState == STATE_SPEAKING) {
+    targetSlide = 100;
+  } else {
+    targetSlide = 0;
+  }
+
+  if (msg != nullptr) {
+    setBodyText(msg);
+  }
+
+  if (nextState == STATE_SPEAKING) {
+    mouthOpen = !mouthOpen;
+    needsRedraw = true;
+  } else if (stateChanged) {
+    animPhase = 0;
+    lastAnimMs = millis();
+    if (nextState == STATE_READY) {
+      nextBlinkMs = lastAnimMs + 2400;
+    }
+    needsRedraw = true;
+  }
+}
+
+void handleSerialCommand(char* line) {
+  char* sep = strchr(line, '|');
+  if (sep == nullptr) {
+    return;
+  }
+  *sep = '\0';
+  const char* status = line;
+  const char* msg = sep + 1;
+  while (*status == ' ') status++;
+  while (*msg == ' ') msg++;
+  if (*status == '\0') {
+    return;
+  }
+
+  if (strcmp(status, "READY") == 0) {
+    transitionTo(STATE_READY, "");
+  } else if (strcmp(status, "THINKING") == 0) {
+    transitionTo(STATE_THINKING, "");
+  } else if (strcmp(status, "SPEAKING") == 0) {
+    transitionTo(STATE_SPEAKING, msg);
+  } else if (strcmp(status, "ERROR") == 0) {
+    transitionTo(STATE_ERROR, msg);
+  } else if (strcmp(status, "OFFLINE") == 0) {
+    transitionTo(STATE_READY, "");
+  }
+}
+
+void updateAnimations(unsigned long now) {
+  // Smooth ease-out slide toward target position
+  if (curSlide != targetSlide) {
+    if (now - lastAnimMs >= 20) {
+      int16_t diff = targetSlide - curSlide;
+      int16_t step;
+      if (diff > 0) {
+        step = (diff + 1) / 2;
+        if (step < 18) step = 18;
+        if (step > diff) step = diff;
+      } else {
+        step = (diff - 1) / 2;
+        if (step > -18) step = -18;
+        if (step < diff) step = diff;
+      }
+      curSlide += step;
+      lastAnimMs = now;
+      needsRedraw = true;
+    }
+    return;
+  }
+
+  // State-specific idle/active animations
+  if (currentState == STATE_READY) {
+    if (animPhase == 0) {
+      if (now >= nextBlinkMs) {
+        animPhase = 1;
+        lastAnimMs = now;
+        needsRedraw = true;
+      }
+    } else if (animPhase == 1 && (now - lastAnimMs >= 60)) {
+      animPhase = 2;
+      lastAnimMs = now;
+      needsRedraw = true;
+    } else if (animPhase == 2 && (now - lastAnimMs >= 80)) {
+      // After blinking, occasionally glance left or right
+      uint8_t roll = (uint8_t)(now % 5);
+      if (roll == 0) {
+        animPhase = 3;
+      } else if (roll == 1) {
+        animPhase = 4;
+      } else {
+        animPhase = 0;
+        nextBlinkMs = now + 2400 + (now % 1600);
+      }
+      lastAnimMs = now;
+      needsRedraw = true;
+    } else if ((animPhase == 3 || animPhase == 4) && (now - lastAnimMs >= 700)) {
+      animPhase = 0;
+      nextBlinkMs = now + 2200 + (now % 1500);
+      lastAnimMs = now;
+      needsRedraw = true;
+    }
+  } else if (currentState == STATE_LISTENING) {
+    if (now - lastAnimMs >= 180) {
+      animPhase = (animPhase + 1) % 4;
+      lastAnimMs = now;
+      needsRedraw = true;
+    }
+  } else if (currentState == STATE_THINKING) {
+    if (now - lastAnimMs >= 320) {
+      animPhase = (animPhase + 1) % 6;
+      lastAnimMs = now;
+      needsRedraw = true;
+    }
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(BTN_PIN, INPUT); // Using external 10k pull-up resistor + 100uF cap to GND
+
+  if (!display.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR)) {
+    while (true); // Halt if OLED not detected
+  }
+
+  // Wait up to 1.5s on cold boot for the 100uF capacitor to charge HIGH
+  unsigned long bootStart = millis();
+  while (digitalRead(BTN_PIN) == LOW && (millis() - bootStart < 1500)) {
+    delay(10);
+  }
+  lastBtnState = digitalRead(BTN_PIN);
+  lastReleaseTime = millis();
+  nextBlinkMs = lastReleaseTime + 2500;
+
+  drawEmoFrame();
+}
+
+void loop() {
+  bool currentBtn = digitalRead(BTN_PIN);
+  unsigned long now = millis();
+
+  // Only allow press if cooldown after last release has finished
+  if (lastBtnState == HIGH && currentBtn == LOW &&
+      (now - lastReleaseTime > releaseCooldown)) {
+    Serial.println(F("BTN_DOWN"));
+    lastBtnState = LOW;
+    lastPressTime = now;
+    transitionTo(STATE_LISTENING, "");
+  } else if (lastBtnState == LOW && currentBtn == HIGH &&
+             (now - lastPressTime > pressDebounce)) {
+    Serial.println(F("BTN_UP"));
+    lastBtnState = HIGH;
+    lastReleaseTime = now;
+    transitionTo(STATE_THINKING, "");
+  }
+
+  // Listen for Status Updates from Laptop (prioritized over idle animation)
+  while (Serial.available()) {
+    char c = (char)Serial.read();
+    if (c == '\n') {
+      serialBuf[serialIdx] = '\0';
+      handleSerialCommand(serialBuf);
+      serialIdx = 0;
+    } else if (c != '\r' && serialIdx < (sizeof(serialBuf) - 1)) {
+      serialBuf[serialIdx++] = c;
+    }
+  }
+
+  if (!Serial.available()) {
+    updateAnimations(millis());
+  }
+
+  if (needsRedraw && !Serial.available()) {
+    needsRedraw = false;
+    drawEmoFrame();
+  }
+}
