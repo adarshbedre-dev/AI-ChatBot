@@ -1,0 +1,271 @@
+from contextlib import contextmanager
+import csv
+import io
+import json
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterator
+
+DEFAULT_DB_PATH = Path(__file__).resolve().parent / "assistant.db"
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+@contextmanager
+def _connect(db_path: Path | str = DEFAULT_DB_PATH) -> Iterator[sqlite3.Connection]:
+    conn = sqlite3.connect(str(db_path), timeout=10.0)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA journal_mode = WAL")
+        with conn:
+            yield conn
+    finally:
+        conn.close()
+
+
+def init_db(db_path: Path | str = DEFAULT_DB_PATH) -> Path:
+    path = Path(db_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _connect(path) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                started_at TEXT NOT NULL,
+                host_name TEXT NOT NULL,
+                arduino_port TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS turns (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id INTEGER REFERENCES sessions(id) ON DELETE SET NULL,
+                created_at TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT 'voice',
+                user_text TEXT NOT NULL,
+                ai_reply TEXT NOT NULL,
+                stt_model TEXT,
+                llm_model TEXT,
+                latency_ms INTEGER,
+                starred INTEGER NOT NULL DEFAULT 0,
+                tags TEXT NOT NULL DEFAULT '',
+                note TEXT NOT NULL DEFAULT ''
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_turns_created_at ON turns(created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_turns_starred ON turns(starred);
+            """
+        )
+    return path
+
+
+def create_session(
+    host_name: str,
+    arduino_port: str | None = None,
+    db_path: Path | str = DEFAULT_DB_PATH,
+) -> int:
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        cur = conn.execute(
+            "INSERT INTO sessions (started_at, host_name, arduino_port) VALUES (?, ?, ?)",
+            (_utc_now(), host_name, arduino_port),
+        )
+        assert cur.lastrowid is not None
+        return int(cur.lastrowid)
+
+
+def update_session_port(
+    session_id: int,
+    arduino_port: str,
+    db_path: Path | str = DEFAULT_DB_PATH,
+) -> None:
+    with _connect(db_path) as conn:
+        conn.execute(
+            "UPDATE sessions SET arduino_port = ? WHERE id = ?",
+            (arduino_port, session_id),
+        )
+
+
+def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+    data = dict(row)
+    data["starred"] = bool(data.get("starred", 0))
+    return data
+
+
+def save_turn(
+    user_text: str,
+    ai_reply: str,
+    *,
+    session_id: int | None = None,
+    source: str = "voice",
+    stt_model: str | None = None,
+    llm_model: str | None = None,
+    latency_ms: int | None = None,
+    starred: bool = False,
+    tags: str = "",
+    note: str = "",
+    db_path: Path | str = DEFAULT_DB_PATH,
+) -> dict[str, Any]:
+    init_db(db_path)
+    created_at = _utc_now()
+    with _connect(db_path) as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO turns (
+                session_id, created_at, source, user_text, ai_reply,
+                stt_model, llm_model, latency_ms, starred, tags, note
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                session_id,
+                created_at,
+                source,
+                user_text,
+                ai_reply,
+                stt_model,
+                llm_model,
+                latency_ms,
+                1 if starred else 0,
+                tags.strip(),
+                note.strip(),
+            ),
+        )
+        turn_id = int(cur.lastrowid)
+        row = conn.execute("SELECT * FROM turns WHERE id = ?", (turn_id,)).fetchone()
+        assert row is not None
+        return _row_to_dict(row)
+
+
+def get_turn(
+    turn_id: int, db_path: Path | str = DEFAULT_DB_PATH
+) -> dict[str, Any] | None:
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        row = conn.execute("SELECT * FROM turns WHERE id = ?", (turn_id,)).fetchone()
+        return _row_to_dict(row) if row is not None else None
+
+
+def _build_where(
+    query: str, starred_only: bool, source: str | None
+) -> tuple[str, list[Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    q = query.strip()
+    if q:
+        like = f"%{q}%"
+        clauses.append("(user_text LIKE ? OR ai_reply LIKE ? OR tags LIKE ? OR note LIKE ?)")
+        params.extend([like, like, like, like])
+    if starred_only:
+        clauses.append("starred = 1")
+    if source:
+        clauses.append("source = ?")
+        params.append(source)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    return where, params
+
+
+def list_turns(
+    query: str = "",
+    starred_only: bool = False,
+    source: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+    db_path: Path | str = DEFAULT_DB_PATH,
+) -> list[dict[str, Any]]:
+    init_db(db_path)
+    where, params = _build_where(query, starred_only, source)
+    params.extend([limit, offset])
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            f"SELECT * FROM turns {where} ORDER BY id DESC LIMIT ? OFFSET ?",
+            params,
+        ).fetchall()
+        return [_row_to_dict(row) for row in rows]
+
+
+def count_turns(
+    query: str = "",
+    starred_only: bool = False,
+    source: str | None = None,
+    db_path: Path | str = DEFAULT_DB_PATH,
+) -> int:
+    init_db(db_path)
+    where, params = _build_where(query, starred_only, source)
+    with _connect(db_path) as conn:
+        row = conn.execute(f"SELECT COUNT(*) AS cnt FROM turns {where}", params).fetchone()
+        return int(row["cnt"]) if row is not None else 0
+
+
+def update_turn(
+    turn_id: int,
+    *,
+    starred: bool | None = None,
+    tags: str | None = None,
+    note: str | None = None,
+    db_path: Path | str = DEFAULT_DB_PATH,
+) -> dict[str, Any] | None:
+    init_db(db_path)
+    updates: list[str] = []
+    params: list[Any] = []
+    if starred is not None:
+        updates.append("starred = ?")
+        params.append(1 if starred else 0)
+    if tags is not None:
+        updates.append("tags = ?")
+        params.append(tags.strip())
+    if note is not None:
+        updates.append("note = ?")
+        params.append(note.strip())
+
+    if not updates:
+        return get_turn(turn_id, db_path=db_path)
+
+    params.append(turn_id)
+    with _connect(db_path) as conn:
+        conn.execute(f"UPDATE turns SET {', '.join(updates)} WHERE id = ?", params)
+        row = conn.execute("SELECT * FROM turns WHERE id = ?", (turn_id,)).fetchone()
+        return _row_to_dict(row) if row is not None else None
+
+
+def delete_turn(turn_id: int, db_path: Path | str = DEFAULT_DB_PATH) -> bool:
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        cur = conn.execute("DELETE FROM turns WHERE id = ?", (turn_id,))
+        return cur.rowcount > 0
+
+
+def export_turns(
+    fmt: str = "json",
+    query: str = "",
+    starred_only: bool = False,
+    db_path: Path | str = DEFAULT_DB_PATH,
+) -> str:
+    rows = list_turns(query=query, starred_only=starred_only, limit=10000, offset=0, db_path=db_path)
+    fmt_clean = fmt.strip().lower()
+    if fmt_clean == "json":
+        return json.dumps(rows, indent=2, ensure_ascii=False)
+    if fmt_clean == "csv":
+        buf = io.StringIO()
+        fields = [
+            "id",
+            "session_id",
+            "created_at",
+            "source",
+            "user_text",
+            "ai_reply",
+            "stt_model",
+            "llm_model",
+            "latency_ms",
+            "starred",
+            "tags",
+            "note",
+        ]
+        writer = csv.DictWriter(buf, fieldnames=fields)
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({k: row.get(k, "") for k in fields})
+        return buf.getvalue()
+    raise ValueError(f"Unsupported export format: {fmt}")

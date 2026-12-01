@@ -1,9 +1,12 @@
 # Secrets
 .env
 
-# Generated audio capture
+# Generated audio capture & local database
 temp_input.wav
 *.wav
+*.db
+*.db-wal
+*.db-shm
 
 # Python environments & cache
 .venv/
