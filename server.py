@@ -1,0 +1,293 @@
+import asyncio
+from contextlib import asynccontextmanager
+import os
+from pathlib import Path
+import threading
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+import uvicorn
+
+import bridge
+import db
+
+BASE_DIR = Path(__file__).resolve().parent
+STATIC_DIR = BASE_DIR / "static"
+SERVER_HOST = os.getenv("SERVER_HOST", "0.0.0.0").strip() or "0.0.0.0"
+SERVER_PORT = int(os.getenv("SERVER_PORT", "8000"))
+
+
+class AskRequest(BaseModel):
+    prompt: str = Field(..., min_length=1, max_length=2000)
+    speak: bool = True
+
+
+class TurnPatchRequest(BaseModel):
+    starred: bool | None = None
+    tags: str | None = None
+    note: str | None = None
+
+
+def create_app(
+    *,
+    db_path: Path | str = db.DEFAULT_DB_PATH,
+    controller: bridge.VoiceAssistantController | None = None,
+    start_bridge: bool | None = None,
+) -> FastAPI:
+    resolved_db = Path(db_path)
+    should_start_bridge = (
+        start_bridge
+        if start_bridge is not None
+        else os.getenv("RUN_BRIDGE", "1").strip() != "0"
+    )
+
+    state: dict[str, Any] = {
+        "controller": controller,
+        "loop": None,
+        "ws_queues": set(),
+        "stop_event": threading.Event(),
+        "worker_thread": None,
+    }
+
+    def broadcast_event(event: dict[str, Any]) -> None:
+        loop = state["loop"]
+        if loop is None or loop.is_closed():
+            return
+
+        def _enqueue() -> None:
+            for queue in list(state["ws_queues"]):
+                if queue.full():
+                    try:
+                        queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        pass
+                try:
+                    queue.put_nowait(event)
+                except asyncio.QueueFull:
+                    pass
+
+        try:
+            loop.call_soon_threadsafe(_enqueue)
+        except RuntimeError:
+            pass
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        db.init_db(resolved_db)
+        state["loop"] = asyncio.get_running_loop()
+
+        if state["controller"] is None:
+            state["controller"] = bridge.VoiceAssistantController(
+                db_path=resolved_db,
+                on_event=broadcast_event,
+            )
+        else:
+            state["controller"].on_event = broadcast_event
+
+        if should_start_bridge and state["controller"] is not None:
+            worker = threading.Thread(
+                target=state["controller"].run,
+                kwargs={"stop_event": state["stop_event"]},
+                daemon=True,
+                name="voice-bridge-worker",
+            )
+            state["worker_thread"] = worker
+            worker.start()
+
+        try:
+            yield
+        finally:
+            state["stop_event"].set()
+            worker = state["worker_thread"]
+            if worker is not None and worker.is_alive():
+                worker.join(timeout=3.0)
+            state["loop"] = None
+
+    app = FastAPI(
+        title="Emo Voice Assistant API",
+        version="2.0.0",
+        lifespan=lifespan,
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    def _require_controller() -> bridge.VoiceAssistantController:
+        ctrl = state["controller"]
+        if ctrl is None:
+            raise HTTPException(status_code=503, detail="Bridge controller not initialized.")
+        return ctrl
+
+    @app.get("/api/health")
+    def health() -> dict[str, Any]:
+        ctrl = state["controller"]
+        return {
+            "ok": True,
+            "status": ctrl.status if ctrl is not None else "INIT",
+            "db_path": str(resolved_db),
+        }
+
+    @app.get("/api/status")
+    def get_status() -> dict[str, Any]:
+        return _require_controller().get_status()
+
+    @app.get("/api/turns")
+    def list_turns(
+        q: str = Query(default=""),
+        starred: bool = Query(default=False),
+        source: str | None = Query(default=None),
+        limit: int = Query(default=50, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
+    ) -> dict[str, Any]:
+        items = db.list_turns(
+            query=q,
+            starred_only=starred,
+            source=source,
+            limit=limit,
+            offset=offset,
+            db_path=resolved_db,
+        )
+        total = db.count_turns(
+            query=q,
+            starred_only=starred,
+            source=source,
+            db_path=resolved_db,
+        )
+        return {"items": items, "total": total}
+
+    @app.post("/api/ask")
+    async def ask_bot(req: AskRequest) -> dict[str, Any]:
+        ctrl = _require_controller()
+        clean = req.prompt.strip()
+        if not clean:
+            raise HTTPException(status_code=400, detail="Prompt cannot be empty.")
+        try:
+            turn = await asyncio.to_thread(
+                ctrl.ask_text, clean, speak=req.speak, source="desktop"
+            )
+            return {"turn": turn}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.post("/api/chat/reset")
+    async def reset_chat() -> dict[str, Any]:
+        ctrl = _require_controller()
+        await asyncio.to_thread(ctrl.reset_memory)
+        return {"ok": True}
+
+    @app.patch("/api/turns/{turn_id}")
+    def patch_turn(turn_id: int, req: TurnPatchRequest) -> dict[str, Any]:
+        updated = db.update_turn(
+            turn_id,
+            starred=req.starred,
+            tags=req.tags,
+            note=req.note,
+            db_path=resolved_db,
+        )
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Turn not found.")
+        broadcast_event({"type": "turn_updated", "turn": updated})
+        return {"turn": updated}
+
+    @app.delete("/api/turns/{turn_id}")
+    def remove_turn(turn_id: int) -> dict[str, Any]:
+        deleted = db.delete_turn(turn_id, db_path=resolved_db)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Turn not found.")
+        broadcast_event({"type": "turn_deleted", "id": turn_id})
+        return {"ok": True, "id": turn_id}
+
+    @app.get("/api/export")
+    def export_history(
+        format: str = Query(default="json"),
+        q: str = Query(default=""),
+        starred: bool = Query(default=False),
+    ) -> Response:
+        try:
+            content = db.export_turns(
+                fmt=format, query=q, starred_only=starred, db_path=resolved_db
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        fmt_lower = format.strip().lower()
+        media_type = "text/csv; charset=utf-8" if fmt_lower == "csv" else "application/json"
+        return Response(
+            content=content,
+            media_type=media_type,
+            headers={
+                "Content-Disposition": f'attachment; filename="assistant_history.{fmt_lower}"'
+            },
+        )
+
+    @app.websocket("/ws/live")
+    async def ws_live(websocket: WebSocket) -> None:
+        await websocket.accept()
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=100)
+        state["ws_queues"].add(queue)
+
+        ctrl = state["controller"]
+        if ctrl is not None:
+            await websocket.send_json({"type": "status", **ctrl.get_status()})
+
+        async def _sender() -> None:
+            while True:
+                event = await queue.get()
+                await websocket.send_json(event)
+
+        async def _receiver() -> None:
+            while True:
+                msg = await websocket.receive_text()
+                if msg.strip().lower() == "ping":
+                    await websocket.send_json({"type": "pong"})
+
+        sender_task = asyncio.create_task(_sender())
+        receiver_task = asyncio.create_task(_receiver())
+        try:
+            done, pending = await asyncio.wait(
+                {sender_task, receiver_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for task in pending:
+                task.cancel()
+            for task in done:
+                exc = task.exception()
+                if exc and not isinstance(exc, WebSocketDisconnect):
+                    raise exc
+        except WebSocketDisconnect:
+            pass
+        finally:
+            state["ws_queues"].discard(queue)
+
+    if STATIC_DIR.is_dir() and (STATIC_DIR / "index.html").is_file():
+        app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
+    else:
+
+        @app.get("/", response_class=HTMLResponse)
+        def root_placeholder() -> str:
+            return (
+                "<html><body style='font-family:sans-serif;background:#111;color:#eee;padding:24px'>"
+                "<h2>Emo Voice Assistant Backend Running</h2>"
+                "<p>API docs: <a style='color:#6cf' href='/docs'>/docs</a> | "
+                "Status: <a style='color:#6cf' href='/api/status'>/api/status</a> | "
+                "Turns: <a style='color:#6cf' href='/api/turns'>/api/turns</a></p>"
+                "</body></html>"
+            )
+
+    return app
+
+
+app = create_app()
+
+
+if __name__ == "__main__":
+    uvicorn.run("server:app", host=SERVER_HOST, port=SERVER_PORT, reload=False)

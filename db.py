@@ -2,12 +2,21 @@ from contextlib import contextmanager
 import csv
 import io
 import json
+import re
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parent / "assistant.db"
+
+_MEMORY_STOPWORDS = {
+    "the", "and", "for", "are", "but", "not", "you", "your", "all", "can",
+    "had", "her", "was", "one", "our", "out", "has", "have", "what", "when",
+    "where", "who", "why", "how", "with", "this", "that", "from", "they",
+    "will", "would", "there", "their", "about", "which", "could", "did",
+    "does", "please", "tell", "say", "emo",
+}
 
 
 def _utc_now() -> str:
@@ -269,3 +278,71 @@ def export_turns(
             writer.writerow({k: row.get(k, "") for k in fields})
         return buf.getvalue()
     raise ValueError(f"Unsupported export format: {fmt}")
+
+
+def get_recent_turns(
+    limit: int = 6, db_path: Path | str = DEFAULT_DB_PATH
+) -> list[dict[str, Any]]:
+    if limit <= 0:
+        return []
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM turns ORDER BY id DESC LIMIT ?", (limit,)
+        ).fetchall()
+    return [_row_to_dict(row) for row in reversed(rows)]
+
+
+def search_relevant_turns(
+    query: str,
+    *,
+    limit: int = 3,
+    exclude_ids: set[int] | None = None,
+    db_path: Path | str = DEFAULT_DB_PATH,
+) -> list[dict[str, Any]]:
+    tokens = [
+        tok
+        for tok in re.findall(r"[a-z0-9]{3,}", query.lower())
+        if tok not in _MEMORY_STOPWORDS
+    ]
+    # Deduplicate preserving order, cap at 5 keywords
+    keywords = list(dict.fromkeys(tokens))[:5]
+    if not keywords or limit <= 0:
+        return []
+
+    init_db(db_path)
+    or_clauses: list[str] = []
+    params: list[Any] = []
+    for kw in keywords:
+        like = f"%{kw}%"
+        or_clauses.append(
+            "(LOWER(user_text) LIKE ? OR LOWER(ai_reply) LIKE ? OR LOWER(tags) LIKE ? OR LOWER(note) LIKE ?)"
+        )
+        params.extend([like, like, like, like])
+
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            f"SELECT * FROM turns WHERE {' OR '.join(or_clauses)} ORDER BY starred DESC, id DESC LIMIT 40",
+            params,
+        ).fetchall()
+
+    excluded = exclude_ids or set()
+    scored: list[tuple[int, int, int, dict[str, Any]]] = []
+    for row in rows:
+        item = _row_to_dict(row)
+        if item["id"] in excluded:
+            continue
+        haystack = " ".join(
+            [
+                item["user_text"].lower(),
+                item["ai_reply"].lower(),
+                item.get("tags", "").lower(),
+                item.get("note", "").lower(),
+            ]
+        )
+        hits = sum(1 for kw in keywords if kw in haystack)
+        if hits > 0:
+            scored.append((hits, 1 if item["starred"] else 0, item["id"], item))
+
+    scored.sort(key=lambda tup: (tup[0], tup[1], tup[2]), reverse=True)
+    return [tup[3] for tup in scored[:limit]]

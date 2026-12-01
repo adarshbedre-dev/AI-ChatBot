@@ -49,6 +49,7 @@ SERIAL_FAST_THRESHOLD = 55
 WAV_FILE = str(BASE_DIR / "temp_input.wav")
 
 GROQ_MODEL = os.getenv("GROQ_MODEL", "whisper-large-v3-turbo").strip() or "whisper-large-v3-turbo"
+MEMORY_TURNS = max(0, int(os.getenv("MEMORY_TURNS", "6")))
 GROQ_FALLBACK_MODELS = [
     m.strip()
     for m in os.getenv("GROQ_FALLBACK_MODELS", "openai/gpt-oss-20b,qwen/qwen3.8-27b").split(",")
@@ -572,7 +573,23 @@ class GeminiResponder:
         self.models = list(dict.fromkeys(GEMINI_FALLBACK_MODELS))
         self.model_idx = 0
         self.last_model_used = self.models[self.model_idx]
-        self.history: deque[dict[str, str]] = deque(maxlen=12)
+        self.history: deque[dict[str, str]] = deque(maxlen=max(4, MEMORY_TURNS * 2))
+        self.loaded_turn_ids: set[int] = set()
+        self.chat = self._create_chat(self.models[self.model_idx])
+
+    def load_history(self, turns: list[dict[str, Any]]) -> None:
+        self.history.clear()
+        self.loaded_turn_ids.clear()
+        for turn in turns:
+            if turn.get("id") is not None:
+                self.loaded_turn_ids.add(int(turn["id"]))
+            self.history.append({"role": "user", "content": str(turn["user_text"])})
+            self.history.append({"role": "assistant", "content": str(turn["ai_reply"])})
+        self.chat = self._create_chat(self.models[self.model_idx])
+
+    def reset_history(self) -> None:
+        self.history.clear()
+        self.loaded_turn_ids.clear()
         self.chat = self._create_chat(self.models[self.model_idx])
 
     def _create_chat(self, model_name: str):
@@ -592,12 +609,12 @@ class GeminiResponder:
             ),
         )
 
-    def _ask_groq_fallback(self, user_text: str) -> str:
+    def _ask_groq_fallback(self, user_text: str, prompt_for_model: str) -> str:
         if self.groq_client is None:
             raise RuntimeError("No Groq fallback client available.")
         messages = [{"role": "system", "content": SYSTEM_INSTRUCTION}]
         messages.extend(self.history)
-        messages.append({"role": "user", "content": user_text})
+        messages.append({"role": "user", "content": prompt_for_model})
 
         last_exc: Exception | None = None
         for model_name in GROQ_FALLBACK_MODELS:
@@ -617,7 +634,12 @@ class GeminiResponder:
                 continue
         raise RuntimeError(f"All Groq fallback models failed: {last_exc}") from last_exc
 
-    def ask(self, user_text: str) -> str:
+    def ask(self, user_text: str, *, memory_context: str = "") -> str:
+        prompt_for_model = (
+            f"{memory_context}\n\nCurrent question: {user_text}"
+            if memory_context
+            else user_text
+        )
         last_exc: Exception | None = None
         reply = ""
         for offset in range(len(self.models)):
@@ -628,7 +650,7 @@ class GeminiResponder:
                 self.model_idx = idx
                 self.chat = self._create_chat(model_name)
             try:
-                response = self.chat.send_message(user_text)
+                response = self.chat.send_message(prompt_for_model)
                 reply = (response.text or "").strip()
                 if reply:
                     self.last_model_used = model_name
@@ -641,7 +663,7 @@ class GeminiResponder:
                 raise
 
         if not reply and self.groq_client is not None:
-            reply = self._ask_groq_fallback(user_text)
+            reply = self._ask_groq_fallback(user_text, prompt_for_model)
         if not reply:
             raise RuntimeError(f"All configured LLM models failed: {last_exc}") from last_exc
 
@@ -697,6 +719,7 @@ class VoiceAssistantController:
         *,
         db_path: Path | str = db.DEFAULT_DB_PATH,
         on_event: Callable[[dict[str, Any]], None] | None = None,
+        hydrate_memory: bool = True,
     ):
         groq_key, gemini_key = load_api_keys()
         self.groq_client = Groq(api_key=groq_key, timeout=10.0)
@@ -705,12 +728,36 @@ class VoiceAssistantController:
         db.init_db(self.db_path)
         self.session_id = db.create_session(socket.gethostname(), db_path=self.db_path)
 
+        if hydrate_memory and MEMORY_TURNS > 0:
+            recent = db.get_recent_turns(limit=MEMORY_TURNS, db_path=self.db_path)
+            if recent:
+                self.gemini.load_history(recent)
+
         self.on_event = on_event
         self._io_lock = threading.Lock()
         self.ser: serial.Serial | None = None
         self.port: str | None = None
         self.status = "STARTING"
         self.last_error: str | None = None
+
+    def _build_memory_context(self, user_text: str) -> str:
+        matches = db.search_relevant_turns(
+            user_text,
+            limit=3,
+            exclude_ids=self.gemini.loaded_turn_ids,
+            db_path=self.db_path,
+        )
+        if not matches:
+            return ""
+        lines = ["Relevant facts from earlier chats:"]
+        for item in matches:
+            lines.append(f"- User asked: {item['user_text']} | Reply: {item['ai_reply']}")
+        return "\n".join(lines)
+
+    def reset_memory(self) -> None:
+        with self._io_lock:
+            self.gemini.reset_history()
+        self._emit("memory_reset")
 
     def _emit(self, event_type: str, **payload: Any) -> None:
         if self.on_event is None:
@@ -773,7 +820,8 @@ class VoiceAssistantController:
             self._set_status("THINKING", clean_prompt)
             self._safe_send_oled("THINKING", clean_prompt)
 
-            reply = self.gemini.ask(clean_prompt)
+            memory_ctx = self._build_memory_context(clean_prompt)
+            reply = self.gemini.ask(clean_prompt, memory_context=memory_ctx)
             if not reply:
                 self._safe_send_oled("READY", "No reply from AI")
                 self._set_status("READY", "No reply from AI")
@@ -840,7 +888,8 @@ class VoiceAssistantController:
         self._safe_send_oled("THINKING", user_text)
         self._set_status("THINKING", user_text)
         print("[LLM] Waiting for Gemini...", flush=True)
-        reply = self.gemini.ask(user_text)
+        memory_ctx = self._build_memory_context(user_text)
+        reply = self.gemini.ask(user_text, memory_context=memory_ctx)
         if not reply:
             self._safe_send_oled("READY", "No reply from AI")
             self._set_status("READY", "No reply from AI")
@@ -943,8 +992,8 @@ class VoiceAssistantController:
             self._set_status("OFFLINE", "Bridge stopped")
 
 
-def run_bridge() -> None:
-    VoiceAssistantController().run()
+def run_bridge(*, hydrate_memory: bool = True) -> None:
+    VoiceAssistantController(hydrate_memory=hydrate_memory).run()
 
 
 def list_available_voices() -> None:
@@ -975,6 +1024,7 @@ def main() -> None:
     parser.add_argument("--list-voices", action="store_true", help="List available TTS voices and exit.")
     parser.add_argument("--preview-voice", action="store_true", help="Speak a short sample using the active voice and exit.")
     parser.add_argument("--history", action="store_true", help="Print the last 10 saved turns from SQLite and exit.")
+    parser.add_argument("--fresh", action="store_true", help="Start without loading previous chat history into memory.")
     args = parser.parse_args()
 
     if args.list_voices:
@@ -989,7 +1039,7 @@ def main() -> None:
         show_recent_history()
         return
 
-    run_bridge()
+    run_bridge(hydrate_memory=not args.fresh)
 
 
 if __name__ == "__main__":
