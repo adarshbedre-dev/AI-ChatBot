@@ -19,15 +19,20 @@ enum BotState : uint8_t {
   STATE_LISTENING,
   STATE_THINKING,
   STATE_SPEAKING,
+  STATE_MUSIC,
   STATE_ERROR
 };
 
 BotState currentState = STATE_SLEEP;
 bool lastBtnState = HIGH;
 
-char serialBuf[120];
+#define RELEASE_COOLDOWN_MS 700UL
+#define PRESS_DEBOUNCE_MS 30UL
+#define THINKING_TIMEOUT_MS 18000UL
+
+char serialBuf[92];
 uint8_t serialIdx = 0;
-char bodyBuf[104] = "";
+char bodyBuf[84] = "";
 
 int16_t curSlide = 0;     // 0 = centered big eyes, 100 = compact top eyes
 int16_t targetSlide = 0;
@@ -36,12 +41,11 @@ bool mouthOpen = false;
 
 unsigned long lastAnimMs = 0;
 unsigned long nextBlinkMs = 2600;
+unsigned long stateEnteredMs = 0;
 uint8_t animPhase = 0;
 
 unsigned long lastReleaseTime = 0;
 unsigned long lastPressTime = 0;
-const unsigned long releaseCooldown = 700; // ms - lets 10k + 100uF RC circuit finish charging
-const unsigned long pressDebounce = 30;    // ms - basic press debounce
 
 static int16_t lerpInt(int16_t a, int16_t b, int16_t t) {
   return a + ((b - a) * t) / 100;
@@ -100,6 +104,51 @@ void printWrapped(const char* text, uint8_t maxCols, uint8_t maxRows) {
       }
       display.write(wordStart[k]);
       col++;
+    }
+  }
+}
+
+void printCenteredSlice(
+    const char* text, size_t totalLen, int16_t startY, uint8_t maxCols, uint8_t maxRows
+) {
+  size_t pos = 0;
+  uint8_t row = 0;
+  while (pos < totalLen && row < maxRows) {
+    while (pos < totalLen && (text[pos] == ' ' || text[pos] == '\n' || text[pos] == '\t')) {
+      pos++;
+    }
+    if (pos >= totalLen) break;
+
+    size_t lineStart = pos;
+    size_t lineEnd = pos;
+    while (pos < totalLen) {
+      while (pos < totalLen && text[pos] == ' ') pos++;
+      if (pos >= totalLen || text[pos] == '\n' || text[pos] == '\t') break;
+      size_t wordStart = pos;
+      while (pos < totalLen && text[pos] != ' ' && text[pos] != '\n' && text[pos] != '\t') {
+        pos++;
+      }
+      size_t candidateLen = pos - lineStart;
+      if (candidateLen <= maxCols) {
+        lineEnd = pos;
+      } else {
+        if (lineEnd == lineStart) {
+          lineEnd = lineStart + maxCols;
+        }
+        pos = (lineEnd > wordStart) ? lineEnd : wordStart;
+        break;
+      }
+    }
+
+    uint8_t cols = (uint8_t)(lineEnd - lineStart);
+    if (cols > 0) {
+      int16_t x = (SCREEN_WIDTH - (int16_t)cols * 6) / 2;
+      if (x < 4) x = 4;
+      display.setCursor(x, startY + (int16_t)row * 9);
+      for (size_t i = lineStart; i < lineEnd; i++) {
+        display.write(text[i]);
+      }
+      row++;
     }
   }
 }
@@ -178,13 +227,40 @@ void drawEmoFrame() {
     } else {
       rh = (eh * 3) / 4;
     }
+  } else if (currentState == STATE_MUSIC && curSlide >= 65) {
+    dy = (animPhase % 2 == 0) ? 0 : -1;
   }
 
   int16_t ly = ey + (eh - lh) / 2 + dy;
   int16_t ry = ey + (eh - rh) / 2 + dy;
 
-  display.fillRoundRect(lx + dx, ly, ew, lh, er, SSD1306_WHITE);
-  display.fillRoundRect(rx + dx, ry, ew, rh, er, SSD1306_WHITE);
+  if (currentState == STATE_MUSIC && curSlide >= 65) {
+    // Centered bold arched ^ ^ happy singing eyes + centered singing mouth + floating note
+    int16_t mLy = 3 + dy;
+    int16_t mRy = 3 + dy;
+    display.fillRoundRect(34, mLy, 22, 15, 7, SSD1306_WHITE);
+    display.fillCircle(45, mLy + 14, 10, SSD1306_BLACK);
+    display.fillRoundRect(72, mRy, 22, 15, 7, SSD1306_WHITE);
+    display.fillCircle(83, mRy + 14, 10, SSD1306_BLACK);
+
+    // Centered animated singing mouth below/between the eyes
+    if (animPhase % 2 == 0) {
+      display.fillCircle(64, 19, 5, SSD1306_WHITE);
+      display.fillCircle(64, 19, 2, SSD1306_BLACK);
+    } else {
+      display.fillRoundRect(58, 16, 12, 6, 3, SSD1306_WHITE);
+      display.fillRect(58, 15, 12, 2, SSD1306_BLACK);
+    }
+
+    // Floating eighth-note glyph neatly at top-right (high & clear of bottom-right)
+    int16_t noteY = (animPhase % 2 == 0) ? 4 : 2;
+    display.fillCircle(110, noteY + 9, 2, SSD1306_WHITE);
+    display.drawFastVLine(112, noteY, 10, SSD1306_WHITE);
+    display.drawLine(112, noteY, 116, noteY + 2, SSD1306_WHITE);
+  } else {
+    display.fillRoundRect(lx + dx, ly, ew, lh, er, SSD1306_WHITE);
+    display.fillRoundRect(rx + dx, ry, ew, rh, er, SSD1306_WHITE);
+  }
 
   // Cute eye expression overlays when centered
   if ((currentState == STATE_SLEEP || currentState == STATE_WAKING_SLEEP) &&
@@ -262,6 +338,25 @@ void drawEmoFrame() {
       display.setTextWrap(false);
       display.setCursor(0, 22);
       printWrapped(bodyBuf, 21, 4);
+    } else if (currentState == STATE_MUSIC) {
+      // Centrally aligned song title + singer below PIPPO's singing face (zero extra SRAM)
+      const char* tabSep = strchr(bodyBuf, '\t');
+      if (tabSep == nullptr) {
+        tabSep = strstr(bodyBuf, " - ");
+      }
+      display.setTextColor(SSD1306_WHITE);
+      display.setTextSize(1);
+      display.setTextWrap(false);
+      if (tabSep != nullptr) {
+        size_t songLen = (size_t)(tabSep - bodyBuf);
+        const char* singerStart = (*tabSep == '\t') ? (tabSep + 1) : (tabSep + 3);
+        size_t singerLen = strlen(singerStart);
+        int16_t songY = (songLen <= 18) ? 34 : 30;
+        printCenteredSlice(bodyBuf, songLen, songY, 18, 2);
+        printCenteredSlice(singerStart, singerLen, 52, 18, 1);
+      } else {
+        printCenteredSlice(bodyBuf, strlen(bodyBuf), 34, 18, 3);
+      }
     }
   }
 
@@ -273,7 +368,7 @@ void transitionTo(BotState nextState, const char* msg) {
   bool stateChanged = (nextState != currentState);
   currentState = nextState;
 
-  if (nextState == STATE_LISTENING || nextState == STATE_SPEAKING) {
+  if (nextState == STATE_LISTENING || nextState == STATE_SPEAKING || nextState == STATE_MUSIC) {
     targetSlide = 100;
   } else {
     targetSlide = 0;
@@ -288,6 +383,7 @@ void transitionTo(BotState nextState, const char* msg) {
     needsRedraw = true;
   } else if (stateChanged) {
     lastAnimMs = millis();
+    stateEnteredMs = lastAnimMs;
     if (nextState == STATE_READY &&
         (prevState == STATE_SLEEP || prevState == STATE_WAKING_SLEEP ||
          prevState == STATE_PEEK || prevState == STATE_DISTURBED)) {
@@ -305,6 +401,8 @@ void transitionTo(BotState nextState, const char* msg) {
   } else if (nextState == STATE_DISTURBED) {
     animPhase = 0;
     lastAnimMs = millis();
+    needsRedraw = true;
+  } else if (nextState == STATE_MUSIC) {
     needsRedraw = true;
   }
 }
@@ -331,6 +429,8 @@ void handleSerialCommand(char* line) {
     transitionTo(STATE_THINKING, "");
   } else if (strcmp(status, "SPEAKING") == 0) {
     transitionTo(STATE_SPEAKING, msg);
+  } else if (strcmp(status, "MUSIC") == 0) {
+    transitionTo(STATE_MUSIC, msg);
   } else if (strcmp(status, "ERROR") == 0) {
     transitionTo(STATE_ERROR, msg);
   } else if (strcmp(status, "SLEEP") == 0 || strcmp(status, "OFFLINE") == 0) {
@@ -431,8 +531,18 @@ void updateAnimations(unsigned long now) {
       needsRedraw = true;
     }
   } else if (currentState == STATE_THINKING) {
+    if (now - stateEnteredMs >= THINKING_TIMEOUT_MS) {
+      transitionTo(STATE_READY, "");
+      return;
+    }
     if (now - lastAnimMs >= 320) {
       animPhase = (animPhase + 1) % 6;
+      lastAnimMs = now;
+      needsRedraw = true;
+    }
+  } else if (currentState == STATE_MUSIC) {
+    if (now - lastAnimMs >= 460) {
+      animPhase = (animPhase + 1) % 4;
       lastAnimMs = now;
       needsRedraw = true;
     }
@@ -446,6 +556,9 @@ void setup() {
   if (!display.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR)) {
     while (true); // Halt if OLED not detected
   }
+  Wire.setClock(100000); // Steady 100kHz I2C prevents breadboard bottom-right pixel noise
+  display.ssd1306_command(SSD1306_SETCONTRAST);
+  display.ssd1306_command(0x9F);
 
   // Wait up to 1.5s on cold boot for the 100uF capacitor to charge HIGH
   unsigned long bootStart = millis();
@@ -465,7 +578,7 @@ void loop() {
 
   // Only allow press if cooldown after last release has finished
   if (lastBtnState == HIGH && currentBtn == LOW &&
-      (now - lastReleaseTime > releaseCooldown)) {
+      (now - lastReleaseTime > RELEASE_COOLDOWN_MS)) {
     lastBtnState = LOW;
     lastPressTime = now;
     if (currentState == STATE_SLEEP) {
@@ -481,7 +594,7 @@ void loop() {
       transitionTo(STATE_LISTENING, "");
     }
   } else if (lastBtnState == LOW && currentBtn == HIGH &&
-             (now - lastPressTime > pressDebounce)) {
+             (now - lastPressTime > PRESS_DEBOUNCE_MS)) {
     lastBtnState = HIGH;
     lastReleaseTime = now;
     if (currentState == STATE_LISTENING) {

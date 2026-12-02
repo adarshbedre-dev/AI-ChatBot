@@ -164,7 +164,10 @@ def get_turn(
 
 
 def _build_where(
-    query: str, starred_only: bool, source: str | None
+    query: str,
+    starred_only: bool,
+    source: str | None,
+    session_id: int | None = None,
 ) -> tuple[str, list[Any]]:
     clauses: list[str] = []
     params: list[Any] = []
@@ -178,20 +181,47 @@ def _build_where(
     if source:
         clauses.append("source = ?")
         params.append(source)
+    if session_id is not None:
+        clauses.append("session_id = ?")
+        params.append(int(session_id))
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     return where, params
+
+
+def list_sessions(
+    limit: int = 30,
+    db_path: Path | str = DEFAULT_DB_PATH,
+) -> list[dict[str, Any]]:
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT s.id, s.started_at, s.host_name, s.arduino_port,
+                   COUNT(t.id) AS turn_count,
+                   MAX(t.created_at) AS last_turn_at,
+                   (SELECT user_text FROM turns t2 WHERE t2.session_id = s.id ORDER BY t2.id ASC LIMIT 1) AS preview
+            FROM sessions s
+            INNER JOIN turns t ON t.session_id = s.id
+            GROUP BY s.id
+            ORDER BY s.id DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+        return [dict(r) for r in rows]
 
 
 def list_turns(
     query: str = "",
     starred_only: bool = False,
     source: str | None = None,
+    session_id: int | None = None,
     limit: int = 50,
     offset: int = 0,
     db_path: Path | str = DEFAULT_DB_PATH,
 ) -> list[dict[str, Any]]:
     init_db(db_path)
-    where, params = _build_where(query, starred_only, source)
+    where, params = _build_where(query, starred_only, source, session_id=session_id)
     params.extend([limit, offset])
     with _connect(db_path) as conn:
         rows = conn.execute(
@@ -205,10 +235,11 @@ def count_turns(
     query: str = "",
     starred_only: bool = False,
     source: str | None = None,
+    session_id: int | None = None,
     db_path: Path | str = DEFAULT_DB_PATH,
 ) -> int:
     init_db(db_path)
-    where, params = _build_where(query, starred_only, source)
+    where, params = _build_where(query, starred_only, source, session_id=session_id)
     with _connect(db_path) as conn:
         row = conn.execute(f"SELECT COUNT(*) AS cnt FROM turns {where}", params).fetchone()
         return int(row["cnt"]) if row is not None else 0

@@ -1,13 +1,14 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="cyber">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PIPPO — Voice Assistant</title>
-  <link rel="stylesheet" href="/styles.css?v=2" />
+  <link rel="stylesheet" href="/styles.css?v=5" />
 </head>
 <body>
   <div class="app-shell">
+    <!-- Left Sidebar: Chats, Sessions, Search & Settings -->
     <aside class="sidebar">
       <header class="brand">
         <div class="brand-left">
@@ -28,33 +29,37 @@
         <input id="id-creator" type="text" placeholder="Creator (e.g. Master Adarsh)" maxlength="80" required />
         <input id="id-persona" type="text" placeholder="Personality traits..." maxlength="240" required />
         <div class="host-actions">
-          <button type="submit" class="btn btn-primary btn-sm">Save Identity</button>
+          <button type="submit" class="btn btn-primary btn-sm">Save</button>
           <button type="button" id="identity-cancel-btn" class="btn btn-ghost btn-sm">Cancel</button>
         </div>
       </form>
 
-      <section class="emo-oled" id="emo-oled" data-state="offline" aria-live="polite">
-        <div class="emo-stage">
-          <div class="emo-face">
-            <span class="emo-eye left"></span>
-            <span id="emo-mouth" class="emo-mouth" aria-hidden="true"></span>
-            <span class="emo-eye right"></span>
-          </div>
-          <div class="emo-listening-panel" aria-hidden="true">
-            <div class="emo-listening-bars">
-              <span></span><span></span><span></span><span></span><span></span>
-            </div>
-            <span class="emo-listening-text mono">Listening...</span>
-          </div>
-          <div class="emo-thinking-dots" aria-hidden="true">
-            <span></span><span></span><span></span>
-          </div>
-          <pre id="emo-subtitle" class="emo-subtitle mono"></pre>
+      <button id="new-chat-btn" class="btn btn-primary full-width" type="button">
+        + New Chat Context
+      </button>
+
+      <div class="sidebar-search">
+        <input
+          id="search-input"
+          type="search"
+          placeholder="Search chats, tags, notes..."
+          autocomplete="off"
+        />
+      </div>
+
+      <div class="filter-group" role="tablist" aria-label="Filter turns">
+        <button class="filter-pill is-active" data-filter="all" type="button">All</button>
+        <button class="filter-pill" data-filter="starred" type="button">Starred</button>
+        <button class="filter-pill" data-filter="voice" type="button">Voice</button>
+        <button class="filter-pill" data-filter="desktop" type="button">Text</button>
+      </div>
+
+      <section class="chats-nav" aria-label="Chat sessions">
+        <div class="chats-nav-head">
+          <span class="tele-key">Chats</span>
+          <span id="turn-count" class="turn-count mono">0</span>
         </div>
-        <div class="emo-readout">
-          <span id="state-pill" class="state-pill">OFFLINE</span>
-          <p id="state-detail" class="state-detail">Connecting to bot...</p>
-        </div>
+        <div id="sessions-list" class="sessions-list"></div>
       </section>
 
       <section class="telemetry" aria-label="System telemetry">
@@ -91,43 +96,104 @@
         </form>
       </section>
 
-      <div class="sidebar-footer">
-        <button id="new-chat-btn" class="btn btn-secondary full-width" type="button">
-          New Chat Context
-        </button>
-        <div class="export-row">
-          <button id="export-json-btn" class="btn btn-ghost btn-sm" type="button">Export JSON</button>
-          <button id="export-csv-btn" class="btn btn-ghost btn-sm" type="button">Export CSV</button>
-        </div>
+      <div class="export-row">
+        <button id="export-json-btn" class="btn btn-ghost btn-sm" type="button">Export JSON</button>
+        <button id="export-csv-btn" class="btn btn-ghost btn-sm" type="button">Export CSV</button>
       </div>
     </aside>
 
+    <!-- Main Center Workspace: Centered Eyes + Spotify Now Playing + Active Chat -->
     <main class="workspace">
-      <header class="toolbar">
-        <div class="search-wrap">
-          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <circle cx="11" cy="11" r="7"></circle>
-            <path d="M21 21l-4.35-4.35"></path>
-          </svg>
-          <input
-            id="search-input"
-            type="search"
-            placeholder="Search transcripts, tags, or notes..."
-            autocomplete="off"
-          />
+      <header class="topbar">
+        <div class="topbar-title-wrap">
+          <span id="active-session-label" class="topbar-title">All Conversations</span>
+          <span id="active-session-sub" class="topbar-sub">Hold D2 or use the mic/input below</span>
         </div>
-        <div class="filter-group" role="tablist" aria-label="Filter turns">
-          <button class="filter-pill is-active" data-filter="all" type="button">All</button>
-          <button class="filter-pill" data-filter="starred" type="button">Starred</button>
-          <button class="filter-pill" data-filter="voice" type="button">Voice</button>
-          <button class="filter-pill" data-filter="desktop" type="button">Text</button>
+        <div class="theme-bar" role="group" aria-label="UI Theme">
+          <span class="theme-label">Theme</span>
+          <button class="theme-chip is-active" data-theme-choice="cyber" type="button" title="Cyber OLED">Cyber</button>
+          <button class="theme-chip" data-theme-choice="spotify" type="button" title="Spotify Neon">Emerald</button>
+          <button class="theme-chip" data-theme-choice="sunset" type="button" title="Sunset Ember">Sunset</button>
+          <button class="theme-chip" data-theme-choice="sakura" type="button" title="Sakura Night">Sakura</button>
+          <button class="theme-chip" data-theme-choice="paper" type="button" title="Paper Light">Light</button>
         </div>
-        <span id="turn-count" class="turn-count mono">0</span>
       </header>
+
+      <!-- Centered Hero Eyes & Music Stage -->
+      <section class="hero-center">
+        <section class="emo-oled" id="emo-oled" data-state="offline" aria-live="polite">
+          <div class="emo-stage">
+            <div class="emo-face">
+              <span class="emo-eye left"></span>
+              <span id="emo-mouth" class="emo-mouth" aria-hidden="true"></span>
+              <span class="emo-eye right"></span>
+            </div>
+            <div class="emo-listening-panel" aria-hidden="true">
+              <div class="emo-listening-bars">
+                <span></span><span></span><span></span><span></span><span></span>
+              </div>
+              <span class="emo-listening-text mono">Listening...</span>
+            </div>
+            <div class="emo-thinking-dots" aria-hidden="true">
+              <span></span><span></span><span></span>
+            </div>
+            <div class="emo-music-notes" aria-hidden="true">
+              <span>♪</span><span>♫</span>
+            </div>
+            <pre id="emo-subtitle" class="emo-subtitle mono"></pre>
+          </div>
+          <div class="emo-readout">
+            <span id="state-pill" class="state-pill">OFFLINE</span>
+            <p id="state-detail" class="state-detail">Connecting to bot...</p>
+          </div>
+        </section>
+
+        <!-- Centered Spotify Poster + Song & Singer Card + Quick Play -->
+        <section id="now-playing-card" class="now-playing" aria-label="Spotify Now Playing">
+          <div class="np-main">
+            <div class="np-poster-wrap">
+              <img id="np-poster" class="np-poster hidden" alt="Album poster" />
+              <div id="np-poster-fallback" class="np-poster-fallback" aria-hidden="true">♫</div>
+            </div>
+            <div class="np-info">
+              <span id="np-badge" class="np-badge">Spotify Idle</span>
+              <div id="np-song" class="np-song">Nothing playing</div>
+              <div id="np-singer" class="np-singer">Ask PIPPO or search a song below</div>
+            </div>
+            <div class="np-controls">
+              <button id="np-prev-btn" class="np-btn" type="button" title="Previous track">⏮</button>
+              <button id="np-toggle-btn" class="np-btn np-btn-main" type="button" title="Play / Pause">⏯</button>
+              <button id="np-next-btn" class="np-btn" type="button" title="Skip / Next track">⏭</button>
+              <button id="np-open-btn" class="np-btn np-btn-open" type="button" title="Open Spotify">Open</button>
+            </div>
+          </div>
+          <form id="spotify-play-form" class="np-search">
+            <input
+              id="spotify-query-input"
+              type="text"
+              placeholder="Play a song on Spotify (e.g. Believer)..."
+              maxlength="140"
+              autocomplete="off"
+            />
+            <button id="spotify-play-btn" class="btn btn-primary btn-sm" type="submit">Play</button>
+          </form>
+        </section>
+
+        <div class="quick-actions">
+          <button class="quick-chip" data-prompt="Open Spotify" type="button">Open Spotify</button>
+          <button class="quick-chip" data-spotify="next" type="button">Skip Song</button>
+          <button class="quick-chip" data-spotify="play_pause" type="button">Pause / Resume</button>
+          <button class="quick-chip" data-prompt="What song is playing right now?" type="button">What's Playing?</button>
+          <button class="quick-chip" data-prompt="Tell me a quick witty joke." type="button">Quick Joke</button>
+        </div>
+      </section>
 
       <section id="feed" class="feed" aria-label="Conversation history"></section>
 
       <form id="composer" class="composer">
+        <button id="mic-btn" class="btn btn-mic" type="button" title="Click or hold to speak from laptop mic">
+          🎤
+        </button>
         <input
           id="prompt-input"
           type="text"
@@ -147,6 +213,6 @@
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script src="/app.js?v=2"></script>
+  <script src="/app.js?v=5"></script>
 </body>
 </html>

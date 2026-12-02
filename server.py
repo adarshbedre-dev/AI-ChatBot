@@ -6,7 +6,7 @@ import signal
 import threading
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -39,6 +39,14 @@ class SettingsPatchRequest(BaseModel):
     user_title: str | None = Field(default=None, max_length=40)
     creator_name: str | None = Field(default=None, max_length=80)
     bot_personality: str | None = Field(default=None, max_length=240)
+
+
+class SpotifyControlRequest(BaseModel):
+    action: str = Field(..., pattern="^(open|play|pause|play_pause|next|previous)$")
+
+
+class SpotifyPlayRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=200)
 
 
 def create_app(
@@ -181,11 +189,16 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    @app.get("/api/sessions")
+    def get_sessions(limit: int = Query(default=30, ge=1, le=100)) -> dict[str, Any]:
+        return {"items": db.list_sessions(limit=limit, db_path=resolved_db)}
+
     @app.get("/api/turns")
     def list_turns(
         q: str = Query(default=""),
         starred: bool = Query(default=False),
         source: str | None = Query(default=None),
+        session_id: int | None = Query(default=None),
         limit: int = Query(default=50, ge=1, le=200),
         offset: int = Query(default=0, ge=0),
     ) -> dict[str, Any]:
@@ -193,6 +206,7 @@ def create_app(
             query=q,
             starred_only=starred,
             source=source,
+            session_id=session_id,
             limit=limit,
             offset=offset,
             db_path=resolved_db,
@@ -201,6 +215,7 @@ def create_app(
             query=q,
             starred_only=starred,
             source=source,
+            session_id=session_id,
             db_path=resolved_db,
         )
         return {"items": items, "total": total}
@@ -214,6 +229,26 @@ def create_app(
         try:
             turn = await asyncio.to_thread(
                 ctrl.ask_text, clean, speak=req.speak, source="desktop"
+            )
+            return {"turn": turn}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.post("/api/voice")
+    async def ask_voice(
+        request: Request,
+        speak: bool = Query(default=True),
+    ) -> dict[str, Any]:
+        ctrl = _require_controller()
+        audio_bytes = await request.body()
+        if not audio_bytes:
+            raise HTTPException(status_code=400, detail="Audio body cannot be empty.")
+        filename = request.headers.get("X-Audio-Filename", "desktop.webm").strip() or "desktop.webm"
+        try:
+            turn = await asyncio.to_thread(
+                ctrl.ask_audio, audio_bytes, filename=filename, speak=speak
             )
             return {"turn": turn}
         except ValueError as exc:
@@ -277,6 +312,26 @@ def create_app(
         ctrl = _require_controller()
         await asyncio.to_thread(ctrl.notify_ui_ready)
         return {"ok": True, "status": ctrl.status}
+
+    @app.get("/api/spotify/now-playing")
+    async def spotify_now_playing() -> dict[str, Any]:
+        ctrl = _require_controller()
+        snap = await asyncio.to_thread(ctrl.get_now_playing_state)
+        return {"now_playing": snap}
+
+    @app.post("/api/spotify/control")
+    async def spotify_control(req: SpotifyControlRequest) -> dict[str, Any]:
+        ctrl = _require_controller()
+        return await asyncio.to_thread(ctrl.control_spotify_action, req.action)
+
+    @app.post("/api/spotify/play")
+    async def spotify_play(req: SpotifyPlayRequest) -> dict[str, Any]:
+        ctrl = _require_controller()
+        res = await asyncio.to_thread(ctrl.spotify.play_song, req.query)
+        np_data = res.get("now_playing")
+        if isinstance(np_data, dict):
+            await asyncio.to_thread(ctrl._publish_now_playing, np_data, update_oled=True)
+        return res
 
     @app.websocket("/ws/live")
     async def ws_live(websocket: WebSocket) -> None:

@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 from collections import deque
+import json
 import os
 import shutil
 import socket
@@ -14,6 +15,7 @@ from typing import Any, Callable
 from xml.sax.saxutils import escape as xml_escape
 
 import db
+import spotify_assistant
 
 try:
     import edge_tts
@@ -43,7 +45,7 @@ OLED_COLS = 21
 OLED_ROWS = 5
 SUBTITLE_ROWS = 4
 SUBTITLE_MIN_INTERVAL = 0.14
-SUBTITLE_END_HOLD = 1.2
+SUBTITLE_END_HOLD = 0.65
 SERIAL_CHUNK_BYTES = 32
 SERIAL_FAST_THRESHOLD = 55
 WAV_FILE = str(BASE_DIR / "temp_input.wav")
@@ -51,6 +53,12 @@ WAV_FILE = str(BASE_DIR / "temp_input.wav")
 GROQ_MODEL = os.getenv("GROQ_MODEL", "whisper-large-v3-turbo").strip() or "whisper-large-v3-turbo"
 MEMORY_TURNS = max(0, int(os.getenv("MEMORY_TURNS", "6")))
 IDLE_TIMEOUT_SECONDS = max(0, int(os.getenv("IDLE_TIMEOUT_SECONDS", "240")))
+AUTO_PAUSE_MEDIA = os.getenv("AUTO_PAUSE_MEDIA", "1").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
 GROQ_FALLBACK_MODELS = [
     m.strip()
     for m in os.getenv("GROQ_FALLBACK_MODELS", "openai/gpt-oss-20b,qwen/qwen3.8-27b").split(",")
@@ -108,6 +116,10 @@ def build_system_instruction(
         f"Your personality is {bot_personality}. "
         "Always give the clear, accurate answer first without hiding the meaning in drama, "
         "and avoid generic boilerplate phrases like 'As an AI' or 'How can I help you today'. "
+        "When the user asks to open Spotify, play a song or artist, change or switch the song, "
+        "pause, resume, skip tracks, or check what is playing, ALWAYS call the matching Spotify tool "
+        "(use play_spotify_song if they name a song or artist even when another song is playing, "
+        "and control_spotify with action='next' if they ask to skip or change the song) before answering concisely. "
         "Reply in 1 to 2 short, punchy sentences without markdown or emojis."
     )
 
@@ -439,7 +451,10 @@ def _speak_with_edge(
         return False
     try:
         mp3_bytes, boundaries = asyncio.run(
-            _fetch_edge_tts(clean_reply, TTS_VOICE, TTS_RATE, TTS_PITCH)
+            asyncio.wait_for(
+                _fetch_edge_tts(clean_reply, TTS_VOICE, TTS_RATE, TTS_PITCH),
+                timeout=10.0,
+            )
         )
         if not mp3_bytes:
             return False
@@ -460,10 +475,12 @@ def _speak_with_edge(
 
     sd.play(pcm, samplerate=EDGE_SAMPLE_RATE)
     play_start = time.monotonic()
+    hard_stop_at = play_start + duration_s + 2.5
 
     try:
         while True:
-            elapsed = time.monotonic() - play_start
+            now = time.monotonic()
+            elapsed = now - play_start
             while cp_idx < len(checkpoints) and checkpoints[cp_idx][0] <= elapsed:
                 cp_idx += 1
 
@@ -471,26 +488,27 @@ def _speak_with_edge(
             if (
                 has_sink
                 and target_end > last_sent_end
-                and (time.monotonic() - last_oled_at >= SUBTITLE_MIN_INTERVAL)
+                and (now - last_oled_at >= SUBTITLE_MIN_INTERVAL)
             ):
                 trail = build_subtitle_trail(clean_reply[:target_end])
                 _push_oled_and_subtitle(ser, trail, on_subtitle)
                 last_sent_end = target_end
                 last_oled_at = time.monotonic()
 
-            if elapsed >= duration_s:
+            if elapsed >= duration_s or now >= hard_stop_at:
                 break
             time.sleep(0.02)
 
-        sd.wait()
+        stream = sd.get_stream()
+        while stream is not None and getattr(stream, "active", False) and time.monotonic() < hard_stop_at:
+            time.sleep(0.02)
         if has_sink and last_sent_end < len(clean_reply):
             _push_oled_and_subtitle(ser, build_subtitle_trail(clean_reply), on_subtitle)
         if has_sink:
             time.sleep(SUBTITLE_END_HOLD)
         return True
-    except Exception:
+    finally:
         sd.stop()
-        raise
 
 
 def speak_text(text: str) -> None:
@@ -604,6 +622,17 @@ def display_and_speak_reply(
         raise
 
 
+def _compact_tool_result_for_llm(result: dict[str, Any]) -> dict[str, Any]:
+    """Strip large base64 poster URIs before sending tool output back into LLM context."""
+    compact = dict(result)
+    np_data = compact.get("now_playing")
+    if isinstance(np_data, dict):
+        compact["now_playing"] = {
+            k: v for k, v in np_data.items() if k != "poster_url"
+        }
+    return compact
+
+
 class GeminiResponder:
     RETRIABLE_ERRORS = (
         "404",
@@ -618,7 +647,12 @@ class GeminiResponder:
         "rate_limit",
     )
 
-    def __init__(self, api_key: str, groq_client: Groq | None = None):
+    def __init__(
+        self,
+        api_key: str,
+        groq_client: Groq | None = None,
+        tool_executor: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
+    ):
         self.client = genai.Client(
             api_key=api_key,
             http_options=types.HttpOptions(
@@ -627,6 +661,8 @@ class GeminiResponder:
             ),
         )
         self.groq_client = groq_client
+        self.tool_executor = tool_executor
+        self.last_actions: list[tuple[str, dict[str, Any]]] = []
         self.models = list(dict.fromkeys(GEMINI_FALLBACK_MODELS))
         self.model_idx = 0
         self.last_model_used = self.models[self.model_idx]
@@ -679,6 +715,34 @@ class GeminiResponder:
         self.loaded_turn_ids.clear()
         self.chat = self._create_chat(self.models[self.model_idx])
 
+    def _build_gemini_tools(self) -> list[types.Tool] | None:
+        if self.tool_executor is None:
+            return None
+        declarations = [
+            types.FunctionDeclaration(
+                name=spec["name"],
+                description=spec["description"],
+                parameters_json_schema=spec["parameters"],
+            )
+            for spec in spotify_assistant.SPOTIFY_TOOL_SPECS
+        ]
+        return [types.Tool(function_declarations=declarations)]
+
+    def _build_groq_tools(self) -> list[dict[str, Any]] | None:
+        if self.tool_executor is None:
+            return None
+        return [
+            {
+                "type": "function",
+                "function": {
+                    "name": spec["name"],
+                    "description": spec["description"],
+                    "parameters": spec["parameters"],
+                },
+            }
+            for spec in spotify_assistant.SPOTIFY_TOOL_SPECS
+        ]
+
     def _create_chat(self, model_name: str):
         gemini_history = [
             types.Content(
@@ -687,41 +751,87 @@ class GeminiResponder:
             )
             for msg in self.history
         ]
+        cfg_kwargs: dict[str, Any] = {
+            "system_instruction": self.system_instruction,
+            "max_output_tokens": 160,
+        }
+        gemini_tools = self._build_gemini_tools()
+        if gemini_tools:
+            cfg_kwargs["tools"] = gemini_tools
         return self.client.chats.create(
             model=model_name,
             history=gemini_history or None,
-            config=types.GenerateContentConfig(
-                system_instruction=self.system_instruction,
-                max_output_tokens=160,
-            ),
+            config=types.GenerateContentConfig(**cfg_kwargs),
         )
 
     def _ask_groq_fallback(self, user_text: str, prompt_for_model: str) -> str:
         if self.groq_client is None:
             raise RuntimeError("No Groq fallback client available.")
-        messages = [{"role": "system", "content": self.system_instruction}]
-        messages.extend(self.history)
-        messages.append({"role": "user", "content": prompt_for_model})
+        groq_tools = self._build_groq_tools()
 
         last_exc: Exception | None = None
         for model_name in GROQ_FALLBACK_MODELS:
             print(f"Gemini unavailable; using Groq ({model_name})...", flush=True)
+            messages: list[dict[str, Any]] = [{"role": "system", "content": self.system_instruction}]
+            messages.extend(self.history)
+            messages.append({"role": "user", "content": prompt_for_model})
             try:
-                resp = self.groq_client.chat.completions.create(
-                    model=model_name,
-                    messages=messages,
-                    max_tokens=256,
-                )
-                reply = (resp.choices[0].message.content or "").strip()
-                if reply:
-                    self.last_model_used = model_name
-                    return reply
+                for _ in range(3):
+                    kwargs: dict[str, Any] = {
+                        "model": model_name,
+                        "messages": messages,
+                        "max_tokens": 256,
+                    }
+                    if groq_tools:
+                        kwargs["tools"] = groq_tools
+                    resp = self.groq_client.chat.completions.create(**kwargs)
+                    msg = resp.choices[0].message
+                    tool_calls = getattr(msg, "tool_calls", None) or []
+                    if tool_calls and self.tool_executor is not None:
+                        messages.append(
+                            {
+                                "role": "assistant",
+                                "content": msg.content or "",
+                                "tool_calls": [
+                                    {
+                                        "id": tc.id,
+                                        "type": "function",
+                                        "function": {
+                                            "name": tc.function.name,
+                                            "arguments": tc.function.arguments or "{}",
+                                        },
+                                    }
+                                    for tc in tool_calls
+                                ],
+                            }
+                        )
+                        for tc in tool_calls:
+                            try:
+                                parsed_args = json.loads(tc.function.arguments or "{}")
+                            except json.JSONDecodeError:
+                                parsed_args = {}
+                            res = self.tool_executor(tc.function.name, parsed_args)
+                            self.last_actions.append((tc.function.name, res))
+                            messages.append(
+                                {
+                                    "role": "tool",
+                                    "tool_call_id": tc.id,
+                                    "content": json.dumps(_compact_tool_result_for_llm(res)),
+                                }
+                            )
+                        continue
+                    reply = (msg.content or "").strip()
+                    if reply:
+                        self.last_model_used = model_name
+                        return reply
+                    break
             except Exception as exc:
                 last_exc = exc
                 continue
         raise RuntimeError(f"All Groq fallback models failed: {last_exc}") from last_exc
 
     def ask(self, user_text: str, *, memory_context: str = "") -> str:
+        self.last_actions = []
         prompt_for_model = (
             f"{memory_context}\n\nCurrent question: {user_text}"
             if memory_context
@@ -738,7 +848,24 @@ class GeminiResponder:
                 self.chat = self._create_chat(model_name)
             try:
                 response = self.chat.send_message(prompt_for_model)
-                reply = (response.text or "").strip()
+                for _ in range(3):
+                    fn_calls = getattr(response, "function_calls", None) or []
+                    if not fn_calls or self.tool_executor is None:
+                        break
+                    fn_parts = []
+                    for fc in fn_calls:
+                        fn_name = str(getattr(fc, "name", "") or "")
+                        fn_args = dict(getattr(fc, "args", None) or {})
+                        res = self.tool_executor(fn_name, fn_args)
+                        self.last_actions.append((fn_name, res))
+                        fn_parts.append(
+                            types.Part.from_function_response(
+                                name=fn_name,
+                                response=_compact_tool_result_for_llm(res),
+                            )
+                        )
+                    response = self.chat.send_message(fn_parts)
+                reply = (getattr(response, "text", None) or "").strip()
                 if reply:
                     self.last_model_used = model_name
                 break
@@ -811,10 +938,18 @@ class VoiceAssistantController:
         on_idle_timeout: Callable[[], None] | None = None,
         wait_for_ui_wake: bool = False,
         ui_wake_timeout_seconds: float = 12.0,
+        auto_pause_media: bool = AUTO_PAUSE_MEDIA,
+        spotify_controller: spotify_assistant.SpotifyDesktopController | None = None,
     ):
         groq_key, gemini_key = load_api_keys()
         self.groq_client = Groq(api_key=groq_key, timeout=10.0)
-        self.gemini = GeminiResponder(gemini_key, groq_client=self.groq_client)
+        self.spotify = spotify_controller or spotify_assistant.SpotifyDesktopController()
+        self.auto_pause_media = bool(auto_pause_media)
+        self.gemini = GeminiResponder(
+            gemini_key,
+            groq_client=self.groq_client,
+            tool_executor=self._execute_tool,
+        )
         self.db_path = Path(db_path)
         db.init_db(self.db_path)
         self.session_id = db.create_session(socket.gethostname(), db_path=self.db_path)
@@ -848,6 +983,17 @@ class VoiceAssistantController:
         self.port: str | None = None
         self.status = "STARTING"
         self.last_error: str | None = None
+        self._last_np_sig: tuple[str, str, str, str, bool] | None = None
+        self._last_now_playing: dict[str, Any] = {
+            "status": "closed",
+            "song": "",
+            "singer": "",
+            "album": "",
+            "poster_url": "",
+            "app_id": "",
+            "paused_by_pippo": False,
+        }
+        self._last_music_label = ""
 
     def notify_ui_ready(self) -> None:
         with self._io_lock:
@@ -957,13 +1103,104 @@ class VoiceAssistantController:
             "creator_name": self.identity["creator_name"],
             "bot_personality": self.identity["bot_personality"],
             "idle_timeout_seconds": self.idle_timeout_seconds,
+            "now_playing": dict(self._last_now_playing),
             "last_error": self.last_error,
         }
 
-    def _safe_send_oled(self, status: str, text: str) -> None:
+    def _execute_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        res = spotify_assistant.dispatch_spotify_tool(self.spotify, name, args)
+        self._emit(
+            "action",
+            tool=name,
+            ok=bool(res.get("ok")),
+            summary=res.get("summary", ""),
+        )
+        np_data = res.get("now_playing")
+        if isinstance(np_data, dict):
+            self._publish_now_playing(np_data, update_oled=False)
+        return res
+
+    @staticmethod
+    def _format_music_label(snap: dict[str, Any]) -> str:
+        song = str(snap.get("song") or "").strip()
+        singer = str(snap.get("singer") or "").strip()
+        if song and singer:
+            return f"{song} - {singer}"
+        return song or singer or "Playing Spotify"
+
+    @staticmethod
+    def _format_music_oled_payload(snap: dict[str, Any]) -> str:
+        song = _sanitize_oled_text(str(snap.get("song") or ""), max_len=36)
+        singer = _sanitize_oled_text(str(snap.get("singer") or ""), max_len=19)
+        if song and singer:
+            return f"{song}\t{singer}"
+        return song or singer or "Playing Spotify"
+
+    def _publish_now_playing(
+        self, snap: dict[str, Any] | None = None, *, update_oled: bool = True
+    ) -> dict[str, Any]:
+        data = dict(snap) if snap is not None else self.spotify.get_now_playing(include_poster=True)
+        sig = (
+            str(data.get("status") or ""),
+            str(data.get("song") or ""),
+            str(data.get("singer") or ""),
+            str(data.get("poster_url") or ""),
+            bool(data.get("paused_by_pippo", False)),
+        )
+        self._last_now_playing = data
+        if sig != self._last_np_sig:
+            self._last_np_sig = sig
+            self._emit("now_playing", now_playing=data)
+
+        if update_oled and self.ui_ready_event.is_set() and self.status in ("READY", "MUSIC"):
+            if data.get("status") == "playing" and data.get("song"):
+                label = self._format_music_label(data)
+                oled_payload = self._format_music_oled_payload(data)
+                if self.status != "MUSIC" or oled_payload != self._last_music_label:
+                    self._last_music_label = oled_payload
+                    self._safe_send_oled("MUSIC", oled_payload, preserve_tabs=True)
+                    self._set_status("MUSIC", label)
+            elif self.status == "MUSIC":
+                self._last_music_label = ""
+                self._safe_send_oled("READY", "Hold button to speak")
+                self._set_status("READY", "Hold button to speak")
+        return data
+
+    def _finish_turn_media(self, fallback_ready_detail: str = "Hold button to speak") -> None:
+        if self.auto_pause_media:
+            self.spotify.resume_if_paused()
+        snap = self.spotify.get_now_playing(include_poster=True)
+        self._publish_now_playing(snap, update_oled=False)
+        if snap.get("status") == "playing" and snap.get("song"):
+            label = self._format_music_label(snap)
+            oled_payload = self._format_music_oled_payload(snap)
+            self._last_music_label = oled_payload
+            self._safe_send_oled("MUSIC", oled_payload, preserve_tabs=True)
+            self._set_status("MUSIC", label)
+        else:
+            self._last_music_label = ""
+            if self.ser is not None and self.ser.is_open:
+                self._safe_send_oled("READY", fallback_ready_detail)
+            self._set_status("READY", fallback_ready_detail)
+
+    def get_now_playing_state(self) -> dict[str, Any]:
+        with self._io_lock:
+            return self._publish_now_playing(update_oled=True)
+
+    def control_spotify_action(self, action: str) -> dict[str, Any]:
+        with self._io_lock:
+            res = self.spotify.control_playback(action)
+            snap = res.get("now_playing")
+            if isinstance(snap, dict):
+                self._publish_now_playing(snap, update_oled=True)
+            return res
+
+    def _safe_send_oled(
+        self, status: str, text: str, *, preserve_tabs: bool = False
+    ) -> None:
         if self.ser is not None and self.ser.is_open:
             try:
-                send_oled(self.ser, status, text)
+                send_oled(self.ser, status, text, preserve_tabs=preserve_tabs)
             except (serial.SerialException, OSError):
                 self._close_serial()
 
@@ -979,6 +1216,33 @@ class VoiceAssistantController:
     def _emit_subtitle(self, text: str) -> None:
         self._emit("subtitle", text=text)
 
+    def transcribe_audio_bytes(self, audio_bytes: bytes, filename: str = "desktop.webm") -> str:
+        result = self.groq_client.audio.transcriptions.create(
+            file=(filename, audio_bytes),
+            model=GROQ_MODEL,
+            response_format="text",
+        )
+        if isinstance(result, str):
+            return result.strip()
+        return (getattr(result, "text", str(result)) or "").strip()
+
+    def ask_audio(
+        self, audio_bytes: bytes, *, filename: str = "desktop.webm", speak: bool = True
+    ) -> dict[str, Any]:
+        if not audio_bytes:
+            raise ValueError("Audio payload cannot be empty.")
+        with self._io_lock:
+            self.touch_activity()
+            if self.auto_pause_media:
+                self.spotify.pause_if_playing()
+                self._publish_now_playing(update_oled=False)
+            self._set_status("THINKING", "Transcribing voice...")
+            transcript = self.transcribe_audio_bytes(audio_bytes, filename=filename)
+        if not transcript:
+            self._finish_turn_media(fallback_ready_detail="Didn't catch that")
+            raise ValueError("Could not hear speech in recording.")
+        return self.ask_text(transcript, speak=speak, source="voice")
+
     def ask_text(
         self, prompt: str, *, speak: bool = True, source: str = "desktop"
     ) -> dict[str, Any]:
@@ -988,112 +1252,124 @@ class VoiceAssistantController:
 
         with self._io_lock:
             self.touch_activity()
-            t0 = time.perf_counter()
-            self._set_status("THINKING", clean_prompt)
-            self._safe_send_oled("THINKING", clean_prompt)
+            if speak and self.auto_pause_media:
+                self.spotify.pause_if_playing()
+                self._publish_now_playing(update_oled=False)
+            ready_detail = "Hold button to speak"
+            try:
+                t0 = time.perf_counter()
+                self._set_status("THINKING", clean_prompt)
+                self._safe_send_oled("THINKING", clean_prompt)
 
-            memory_ctx = self._build_memory_context(clean_prompt)
-            reply = self.gemini.ask(clean_prompt, memory_context=memory_ctx)
+                memory_ctx = self._build_memory_context(clean_prompt)
+                reply = self.gemini.ask(clean_prompt, memory_context=memory_ctx)
+                if not reply:
+                    ready_detail = "No reply from AI"
+                    raise RuntimeError("AI returned an empty reply.")
+
+                latency_ms = int((time.perf_counter() - t0) * 1000)
+                turn = db.save_turn(
+                    clean_prompt,
+                    reply,
+                    session_id=self.session_id,
+                    source=source,
+                    stt_model=None,
+                    llm_model=self.gemini.last_model_used,
+                    latency_ms=latency_ms,
+                    db_path=self.db_path,
+                )
+                self._emit("turn", turn=turn)
+
+                self._set_status("SPEAKING", reply)
+                if speak:
+                    try:
+                        display_and_speak_reply(
+                            self.ser, reply, on_subtitle=self._emit_subtitle
+                        )
+                    except (serial.SerialException, OSError):
+                        self._close_serial()
+                        display_and_speak_reply(
+                            None, reply, on_subtitle=self._emit_subtitle
+                        )
+                else:
+                    trail = build_subtitle_trail(reply)
+                    self._emit_subtitle(trail.replace("\t", "\n"))
+                    if self.ser is not None and self.ser.is_open:
+                        self._safe_send_oled("SPEAKING", trail)
+                        time.sleep(SUBTITLE_END_HOLD)
+
+                if self.ser is not None and self.ser.is_open:
+                    try:
+                        self.ser.reset_input_buffer()
+                    except Exception:
+                        pass
+                return turn
+            finally:
+                if speak:
+                    self._finish_turn_media(fallback_ready_detail=ready_detail)
+                else:
+                    if self.ser is not None and self.ser.is_open:
+                        self._safe_send_oled("READY", ready_detail)
+                    self._set_status("READY", ready_detail)
+
+    def _handle_voice_turn(self) -> None:
+        assert self.ser is not None
+        self.touch_activity()
+        ready_detail = "Hold button to speak"
+        if self.auto_pause_media:
+            self.spotify.pause_if_playing()
+            self._publish_now_playing(update_oled=False)
+
+        try:
+            t0 = time.perf_counter()
+            self._set_status("LISTENING", "Listening...")
+            print("Recording...", flush=True)
+
+            has_audio = record_until_release(self.ser)
+            if not has_audio:
+                print("No audio captured (too short).", flush=True)
+                ready_detail = "No audio captured"
+                return
+
+            print("[STT] Transcribing...", flush=True)
+            self._set_status("THINKING", "Transcribing voice...")
+            user_text = transcribe_audio(self.groq_client, WAV_FILE)
+            print(f"You: {user_text}", flush=True)
+            if not user_text:
+                ready_detail = "Didn't catch that"
+                return
+
+            self._safe_send_oled("THINKING", user_text)
+            self._set_status("THINKING", user_text)
+            print("[LLM] Waiting for Gemini...", flush=True)
+            memory_ctx = self._build_memory_context(user_text)
+            reply = self.gemini.ask(user_text, memory_context=memory_ctx)
             if not reply:
-                self._safe_send_oled("READY", "No reply from AI")
-                self._set_status("READY", "No reply from AI")
-                raise RuntimeError("AI returned an empty reply.")
+                ready_detail = "No reply from AI"
+                return
+            print(f"AI: {reply}", flush=True)
 
             latency_ms = int((time.perf_counter() - t0) * 1000)
             turn = db.save_turn(
-                clean_prompt,
+                user_text,
                 reply,
                 session_id=self.session_id,
-                source=source,
-                stt_model=None,
+                source="voice",
+                stt_model=GROQ_MODEL,
                 llm_model=self.gemini.last_model_used,
                 latency_ms=latency_ms,
                 db_path=self.db_path,
             )
             self._emit("turn", turn=turn)
 
+            print("[TTS] Speaking...", flush=True)
             self._set_status("SPEAKING", reply)
-            if speak:
-                try:
-                    display_and_speak_reply(
-                        self.ser, reply, on_subtitle=self._emit_subtitle
-                    )
-                except (serial.SerialException, OSError):
-                    self._close_serial()
-                    display_and_speak_reply(
-                        None, reply, on_subtitle=self._emit_subtitle
-                    )
-            else:
-                trail = build_subtitle_trail(reply)
-                self._emit_subtitle(trail.replace("\t", "\n"))
-                if self.ser is not None and self.ser.is_open:
-                    self._safe_send_oled("SPEAKING", trail)
-                    time.sleep(SUBTITLE_END_HOLD)
+            display_and_speak_reply(self.ser, reply, on_subtitle=self._emit_subtitle)
 
-            if self.ser is not None and self.ser.is_open:
-                try:
-                    self.ser.reset_input_buffer()
-                except Exception:
-                    pass
-                self._safe_send_oled("READY", "Hold button to speak")
-            self._set_status("READY", "Hold button to speak")
-            return turn
-
-    def _handle_voice_turn(self) -> None:
-        assert self.ser is not None
-        self.touch_activity()
-        t0 = time.perf_counter()
-        self._set_status("LISTENING", "Listening...")
-        print("Recording...", flush=True)
-
-        has_audio = record_until_release(self.ser)
-        if not has_audio:
-            print("No audio captured (too short).", flush=True)
-            self._safe_send_oled("READY", "No audio captured")
-            self._set_status("READY", "No audio captured")
-            return
-
-        print("[STT] Transcribing...", flush=True)
-        self._set_status("THINKING", "Transcribing voice...")
-        user_text = transcribe_audio(self.groq_client, WAV_FILE)
-        print(f"You: {user_text}", flush=True)
-        if not user_text:
-            self._safe_send_oled("READY", "Didn't catch that")
-            self._set_status("READY", "Didn't catch that")
-            return
-
-        self._safe_send_oled("THINKING", user_text)
-        self._set_status("THINKING", user_text)
-        print("[LLM] Waiting for Gemini...", flush=True)
-        memory_ctx = self._build_memory_context(user_text)
-        reply = self.gemini.ask(user_text, memory_context=memory_ctx)
-        if not reply:
-            self._safe_send_oled("READY", "No reply from AI")
-            self._set_status("READY", "No reply from AI")
-            return
-        print(f"AI: {reply}", flush=True)
-
-        latency_ms = int((time.perf_counter() - t0) * 1000)
-        turn = db.save_turn(
-            user_text,
-            reply,
-            session_id=self.session_id,
-            source="voice",
-            stt_model=GROQ_MODEL,
-            llm_model=self.gemini.last_model_used,
-            latency_ms=latency_ms,
-            db_path=self.db_path,
-        )
-        self._emit("turn", turn=turn)
-
-        print("[TTS] Speaking...", flush=True)
-        self._set_status("SPEAKING", reply)
-        display_and_speak_reply(self.ser, reply, on_subtitle=self._emit_subtitle)
-
-        self.ser.reset_input_buffer()
-        self._safe_send_oled("READY", "Hold button to speak")
-        self._set_status("READY", "Hold button to speak")
-        print("[READY] Hold button on D2 to speak...", flush=True)
+            self.ser.reset_input_buffer()
+            print("[READY] Hold button on D2 to speak...", flush=True)
+        finally:
+            self._finish_turn_media(fallback_ready_detail=ready_detail)
 
     def _is_idle_expired(self) -> bool:
         return (
@@ -1104,6 +1380,7 @@ class VoiceAssistantController:
     def run(self, stop_event: threading.Event | None = None) -> None:
         timed_out = False
         self.touch_activity()
+        last_media_poll = time.monotonic()
         try:
             while stop_event is None or not stop_event.is_set():
                 if self._is_idle_expired():
@@ -1173,7 +1450,28 @@ class VoiceAssistantController:
                         if cmd == "BTN_DOWN":
                             self._handle_voice_turn()
                             self.touch_activity()
+                            last_media_poll = time.monotonic()
                             continue
+                    if (
+                        self.ui_ready_event.is_set()
+                        and self.status in ("READY", "MUSIC")
+                        and (time.monotonic() - last_media_poll) >= 1.5
+                    ):
+                        last_media_poll = time.monotonic()
+                        snap = self.spotify.get_now_playing(include_poster=False)
+                        track_changed = (
+                            snap.get("song", ""),
+                            snap.get("singer", ""),
+                        ) != (
+                            self._last_now_playing.get("song", ""),
+                            self._last_now_playing.get("singer", ""),
+                        )
+                        if track_changed and (snap.get("song") or snap.get("singer")):
+                            snap = self.spotify.get_now_playing(include_poster=True)
+                        elif not track_changed:
+                            snap["poster_url"] = self._last_now_playing.get("poster_url", "")
+                        with self._io_lock:
+                            self._publish_now_playing(snap, update_oled=True)
                     time.sleep(0.02)
 
                 except (serial.SerialException, OSError) as exc:
