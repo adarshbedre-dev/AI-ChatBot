@@ -5,6 +5,7 @@ const VALID_THEMES = new Set(["cyber", "spotify", "sunset", "sakura", "paper"]);
 const state = {
   baseUrl: "",
   theme: "cyber",
+  activeView: "assistant",
   botName: "PIPPO",
   userTitle: "Master",
   identity: {},
@@ -15,6 +16,8 @@ const state = {
   turns: [],
   total: 0,
   editingId: null,
+  apps: [],
+  websites: [],
   ws: null,
   reconnectDelay: 1000,
   pingTimer: null,
@@ -43,19 +46,6 @@ const el = {
   telePort: document.getElementById("tele-port"),
   teleModel: document.getElementById("tele-model"),
   teleVoice: document.getElementById("tele-voice"),
-  nowPlayingCard: document.getElementById("now-playing-card"),
-  npPoster: document.getElementById("np-poster"),
-  npPosterFallback: document.getElementById("np-poster-fallback"),
-  npBadge: document.getElementById("np-badge"),
-  npSong: document.getElementById("np-song"),
-  npSinger: document.getElementById("np-singer"),
-  npPrevBtn: document.getElementById("np-prev-btn"),
-  npToggleBtn: document.getElementById("np-toggle-btn"),
-  npNextBtn: document.getElementById("np-next-btn"),
-  npOpenBtn: document.getElementById("np-open-btn"),
-  spotifyPlayForm: document.getElementById("spotify-play-form"),
-  spotifyQueryInput: document.getElementById("spotify-query-input"),
-  spotifyPlayBtn: document.getElementById("spotify-play-btn"),
   toggleHostBtn: document.getElementById("toggle-host-btn"),
   currentHostLabel: document.getElementById("current-host-label"),
   hostForm: document.getElementById("host-form"),
@@ -76,7 +66,15 @@ const el = {
   speakCheckbox: document.getElementById("speak-checkbox"),
   sendBtn: document.getElementById("send-btn"),
   themeChips: Array.from(document.querySelectorAll(".theme-chip")),
-  quickChips: Array.from(document.querySelectorAll(".quick-chip")),
+  viewTabs: Array.from(document.querySelectorAll(".view-tab")),
+  assistantView: document.getElementById("assistant-view"),
+  appsView: document.getElementById("apps-view"),
+  appsGrid: document.getElementById("apps-grid"),
+  webLaunchForm: document.getElementById("web-launch-form"),
+  webTargetInput: document.getElementById("web-target-input"),
+  webKindSelect: document.getElementById("web-kind-select"),
+  siteShortcuts: document.getElementById("site-shortcuts"),
+  mediaKeyBtns: Array.from(document.querySelectorAll(".media-key-btn")),
   toast: document.getElementById("toast"),
 };
 
@@ -114,6 +112,19 @@ function applyTheme(name) {
   }
 }
 
+function switchView(viewName) {
+  const target = viewName === "apps" ? "apps" : "assistant";
+  state.activeView = target;
+  for (const tab of el.viewTabs) {
+    tab.classList.toggle("is-active", tab.dataset.view === target);
+  }
+  el.assistantView.classList.toggle("hidden", target !== "assistant");
+  el.appsView.classList.toggle("hidden", target !== "apps");
+  if (target === "apps" && !state.apps.length) {
+    fetchApps();
+  }
+}
+
 function updateHostUi() {
   if (!state.baseUrl) {
     el.currentHostLabel.textContent = "local";
@@ -130,16 +141,6 @@ function setWsBadge(live, label) {
   el.wsLabel.textContent = label;
 }
 
-function isSafeImageUrl(url) {
-  if (typeof url !== "string") return false;
-  const trimmed = url.trim();
-  return (
-    trimmed.startsWith("https://") ||
-    trimmed.startsWith("http://") ||
-    trimmed.startsWith("data:image/")
-  );
-}
-
 function applyIdentity(data) {
   if (data.bot_name) state.botName = data.bot_name;
   if (data.user_title) state.userTitle = data.user_title;
@@ -152,63 +153,15 @@ function applyIdentity(data) {
   };
   el.brandTitle.textContent = state.botName;
   document.title = `${state.botName} — Voice Assistant`;
-  el.promptInput.placeholder = `Ask ${state.botName} anything...`;
+  el.promptInput.placeholder = `Ask ${state.botName} anything (or say 'Open Spotify', 'Open Chrome')...`;
   if (data.bot_full_name) {
     el.brandTitle.title = data.bot_full_name;
   }
 }
 
-function applyNowPlaying(np) {
-  if (!np || !el.nowPlayingCard) return;
-  const status = String(np.status || "closed").toLowerCase();
-  const song = String(np.song || "").trim();
-  const singer = String(np.singer || "").trim();
-  const isPlaying = status === "playing";
-  const pausedByPippo = Boolean(np.paused_by_pippo);
-
-  el.nowPlayingCard.classList.toggle("is-playing", isPlaying);
-
-  if (pausedByPippo) {
-    el.npBadge.textContent = "Paused by PIPPO";
-  } else if (isPlaying) {
-    el.npBadge.textContent = "Playing on Spotify";
-  } else if (status === "paused" && song) {
-    el.npBadge.textContent = "Spotify Paused";
-  } else {
-    el.npBadge.textContent = "Spotify Idle";
-  }
-
-  el.npSong.textContent = song || "Nothing playing";
-  el.npSinger.textContent = singer || (song ? "Spotify" : "Ask PIPPO or search a song below");
-  el.npToggleBtn.textContent = isPlaying ? "⏸" : "▶";
-
-  if (isSafeImageUrl(np.poster_url)) {
-    if (el.npPoster.src !== np.poster_url) {
-      el.npPoster.src = np.poster_url;
-    }
-    el.npPoster.classList.remove("hidden");
-    el.npPosterFallback.classList.add("hidden");
-  } else {
-    el.npPoster.removeAttribute("src");
-    el.npPoster.classList.add("hidden");
-    el.npPosterFallback.classList.remove("hidden");
-  }
-
-  const curFaceState = el.emoOled.dataset.state || "offline";
-  if (isPlaying && song && ["ready", "music", "offline"].includes(curFaceState)) {
-    el.emoOled.dataset.state = "music";
-    el.statePill.textContent = "MUSIC";
-    el.stateDetail.textContent = singer ? `${song} - ${singer}` : song;
-  } else if (!isPlaying && curFaceState === "music") {
-    el.emoOled.dataset.state = "ready";
-    el.statePill.textContent = "READY";
-    el.stateDetail.textContent = "Hold button to speak";
-  }
-}
-
 function applyStatus(payload) {
   const raw = String(payload.status || "OFFLINE").toUpperCase();
-  const mapped = ["READY", "LISTENING", "THINKING", "SPEAKING", "MUSIC", "ERROR", "OFFLINE"].includes(raw)
+  const mapped = ["READY", "LISTENING", "THINKING", "SPEAKING", "ERROR", "OFFLINE"].includes(raw)
     ? raw.toLowerCase()
     : "offline";
 
@@ -232,9 +185,6 @@ function applyStatus(payload) {
   }
   if (payload.bot_name || payload.user_title) {
     applyIdentity(payload);
-  }
-  if (payload.now_playing) {
-    applyNowPlaying(payload.now_playing);
   }
 }
 
@@ -267,6 +217,32 @@ function createEl(tag, className, text) {
   return node;
 }
 
+function renderApps() {
+  if (!el.appsGrid) return;
+  el.appsGrid.innerHTML = "";
+  for (const app of state.apps) {
+    const tile = createEl("button", "app-tile");
+    tile.type = "button";
+    tile.appendChild(createEl("span", "app-tile-icon", app.icon || "⚡"));
+    const meta = createEl("div", "app-tile-meta");
+    meta.appendChild(createEl("span", "app-tile-name", app.label));
+    meta.appendChild(createEl("span", "app-tile-cat", app.category || "app"));
+    tile.appendChild(meta);
+    tile.addEventListener("click", () => openDesktopApp(app.key));
+    el.appsGrid.appendChild(tile);
+  }
+
+  if (el.siteShortcuts) {
+    el.siteShortcuts.innerHTML = "";
+    for (const site of state.websites) {
+      const chip = createEl("button", "site-chip", site.key);
+      chip.type = "button";
+      chip.addEventListener("click", () => launchWebsite(site.key, "url"));
+      el.siteShortcuts.appendChild(chip);
+    }
+  }
+}
+
 function renderSessions() {
   if (!el.sessionsList) return;
   el.sessionsList.innerHTML = "";
@@ -278,6 +254,7 @@ function renderSessions() {
   allBtn.addEventListener("click", () => {
     state.sessionId = null;
     el.activeSessionLabel.textContent = "All Conversations";
+    switchView("assistant");
     renderSessions();
     fetchTurns();
   });
@@ -298,6 +275,7 @@ function renderSessions() {
     btn.addEventListener("click", () => {
       state.sessionId = sess.id;
       el.activeSessionLabel.textContent = title.length > 36 ? `${title.slice(0, 36)}...` : title;
+      switchView("assistant");
       renderSessions();
       fetchTurns();
     });
@@ -421,14 +399,61 @@ async function fetchStatus() {
   }
 }
 
-async function fetchNowPlaying() {
+async function fetchApps() {
   try {
-    const res = await fetch(apiUrl("/api/spotify/now-playing"));
+    const res = await fetch(apiUrl("/api/apps"));
     if (!res.ok) return;
     const data = await res.json();
-    if (data.now_playing) applyNowPlaying(data.now_playing);
+    state.apps = data.apps || [];
+    state.websites = data.websites || [];
+    renderApps();
   } catch {
-    /* ignore until server reachable */
+    /* ignore */
+  }
+}
+
+async function openDesktopApp(appName) {
+  try {
+    const res = await fetch(apiUrl("/api/apps/open"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ app_name: appName }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Failed to launch app");
+    showToast(data.summary || `Opened ${appName}`);
+  } catch (err) {
+    showToast(err.message || "Could not launch app");
+  }
+}
+
+async function launchWebsite(target, kind = "url") {
+  try {
+    const res = await fetch(apiUrl("/api/apps/url"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ target, kind }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Failed to launch site");
+    showToast(data.summary || "Opened browser");
+  } catch (err) {
+    showToast(err.message || "Could not open website");
+  }
+}
+
+async function sendMediaKey(action) {
+  try {
+    const res = await fetch(apiUrl("/api/media/control"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Media key failed");
+    showToast(data.summary || action);
+  } catch (err) {
+    showToast(err.message || "Media control failed");
   }
 }
 
@@ -581,8 +606,6 @@ function connectWebSocket() {
       fetchSessions();
     } else if (msg.type === "memory_reset") {
       showToast("Fresh chat context started");
-    } else if (msg.type === "now_playing" && msg.now_playing) {
-      applyNowPlaying(msg.now_playing);
     } else if (msg.type === "action" && msg.summary) {
       showToast(msg.summary);
     } else if (msg.type === "sleep") {
@@ -732,13 +755,24 @@ for (const chip of el.themeChips) {
   });
 }
 
-for (const chip of el.quickChips) {
-  chip.addEventListener("click", () => {
-    if (chip.dataset.spotify) {
-      sendSpotifyControl(chip.dataset.spotify);
-    } else if (chip.dataset.prompt) {
-      sendPromptText(chip.dataset.prompt);
-    }
+for (const tab of el.viewTabs) {
+  tab.addEventListener("click", () => switchView(tab.dataset.view || "assistant"));
+}
+
+if (el.webLaunchForm) {
+  el.webLaunchForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const target = el.webTargetInput.value.trim();
+    const kind = el.webKindSelect.value || "url";
+    if (!target) return;
+    await launchWebsite(target, kind);
+    el.webTargetInput.value = "";
+  });
+}
+
+for (const btn of el.mediaKeyBtns) {
+  btn.addEventListener("click", () => {
+    if (btn.dataset.mediaAction) sendMediaKey(btn.dataset.mediaAction);
   });
 }
 
@@ -748,6 +782,7 @@ el.newChatBtn.addEventListener("click", async () => {
     if (!res.ok) throw new Error();
     state.sessionId = null;
     el.activeSessionLabel.textContent = "All Conversations";
+    switchView("assistant");
     renderSessions();
     fetchTurns();
     showToast("Fresh chat context ready (DB logs preserved)");
@@ -826,7 +861,7 @@ el.hostForm.addEventListener("submit", (e) => {
   updateHostUi();
   el.hostForm.classList.add("hidden");
   fetchStatus();
-  fetchNowPlaying();
+  fetchApps();
   fetchSessions();
   fetchTurns();
   connectWebSocket();
@@ -839,65 +874,20 @@ el.hostResetBtn.addEventListener("click", () => {
   updateHostUi();
   el.hostForm.classList.add("hidden");
   fetchStatus();
-  fetchNowPlaying();
+  fetchApps();
   fetchSessions();
   fetchTurns();
   connectWebSocket();
   showToast("Switched to local server");
 });
 
-async function sendSpotifyControl(action) {
-  try {
-    const res = await fetch(apiUrl("/api/spotify/control"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || "Spotify control failed");
-    if (data.now_playing) applyNowPlaying(data.now_playing);
-    if (data.summary) showToast(data.summary);
-  } catch (err) {
-    showToast(err.message || "Could not control Spotify");
-  }
-}
-
-el.spotifyPlayForm.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const query = el.spotifyQueryInput.value.trim();
-  if (!query) return;
-  el.spotifyPlayBtn.disabled = true;
-  el.spotifyPlayBtn.textContent = "...";
-  try {
-    const res = await fetch(apiUrl("/api/spotify/play"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || "Could not play song");
-    if (data.now_playing) applyNowPlaying(data.now_playing);
-    if (data.summary) showToast(data.summary);
-    el.spotifyQueryInput.value = "";
-  } catch (err) {
-    showToast(err.message || "Could not play song");
-  } finally {
-    el.spotifyPlayBtn.disabled = false;
-    el.spotifyPlayBtn.textContent = "Play";
-  }
-});
-
-el.npPrevBtn.addEventListener("click", () => sendSpotifyControl("previous"));
-el.npToggleBtn.addEventListener("click", () => sendSpotifyControl("play_pause"));
-el.npNextBtn.addEventListener("click", () => sendSpotifyControl("next"));
-el.npOpenBtn.addEventListener("click", () => sendSpotifyControl("open"));
-
 function init() {
   state.baseUrl = localStorage.getItem(STORAGE_KEY) || "";
   applyTheme(localStorage.getItem(THEME_KEY) || "cyber");
+  switchView("assistant");
   updateHostUi();
   fetchStatus();
-  fetchNowPlaying();
+  fetchApps();
   fetchSessions();
   fetchTurns();
   connectWebSocket();

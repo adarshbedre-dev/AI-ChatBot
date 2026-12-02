@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 import uvicorn
 
+import app_launcher
 import bridge
 import db
 
@@ -41,12 +42,17 @@ class SettingsPatchRequest(BaseModel):
     bot_personality: str | None = Field(default=None, max_length=240)
 
 
-class SpotifyControlRequest(BaseModel):
-    action: str = Field(..., pattern="^(open|play|pause|play_pause|next|previous)$")
+class AppOpenRequest(BaseModel):
+    app_name: str = Field(..., min_length=1, max_length=120)
 
 
-class SpotifyPlayRequest(BaseModel):
-    query: str = Field(..., min_length=1, max_length=200)
+class WebsiteOpenRequest(BaseModel):
+    target: str = Field(..., min_length=1, max_length=300)
+    kind: str = Field(default="url", pattern="^(url|google|youtube)$")
+
+
+class MediaControlRequest(BaseModel):
+    action: str = Field(..., pattern="^(play_pause|pause|resume|play|next|previous|volume_up|volume_down|mute)$")
 
 
 def create_app(
@@ -313,24 +319,64 @@ def create_app(
         await asyncio.to_thread(ctrl.notify_ui_ready)
         return {"ok": True, "status": ctrl.status}
 
-    @app.get("/api/spotify/now-playing")
-    async def spotify_now_playing() -> dict[str, Any]:
-        ctrl = _require_controller()
-        snap = await asyncio.to_thread(ctrl.get_now_playing_state)
-        return {"now_playing": snap}
+    @app.get("/api/apps")
+    def list_apps() -> dict[str, Any]:
+        return {
+            "apps": app_launcher.list_catalog_apps(),
+            "websites": [
+                {"key": k, "url": v} for k, v in app_launcher.WEBSITE_SHORTCUTS.items()
+            ],
+        }
 
-    @app.post("/api/spotify/control")
-    async def spotify_control(req: SpotifyControlRequest) -> dict[str, Any]:
-        ctrl = _require_controller()
-        return await asyncio.to_thread(ctrl.control_spotify_action, req.action)
+    @app.post("/api/apps/open")
+    async def open_app_route(req: AppOpenRequest) -> dict[str, Any]:
+        res = await asyncio.to_thread(app_launcher.open_app, req.app_name)
+        ctrl = state["controller"]
+        if ctrl is not None and res.get("ok") and res.get("oled_text"):
+            await asyncio.to_thread(ctrl._safe_send_oled, "ACTION", str(res["oled_text"]))
+        broadcast_event(
+            {
+                "type": "action",
+                "tool": "open_app",
+                "ok": bool(res.get("ok")),
+                "summary": res.get("summary", ""),
+                "oled_text": res.get("oled_text", ""),
+            }
+        )
+        return res
 
-    @app.post("/api/spotify/play")
-    async def spotify_play(req: SpotifyPlayRequest) -> dict[str, Any]:
-        ctrl = _require_controller()
-        res = await asyncio.to_thread(ctrl.spotify.play_song, req.query)
-        np_data = res.get("now_playing")
-        if isinstance(np_data, dict):
-            await asyncio.to_thread(ctrl._publish_now_playing, np_data, update_oled=True)
+    @app.post("/api/apps/url")
+    async def open_website_route(req: WebsiteOpenRequest) -> dict[str, Any]:
+        res = await asyncio.to_thread(app_launcher.open_website, req.target, req.kind)
+        ctrl = state["controller"]
+        if ctrl is not None and res.get("ok") and res.get("oled_text"):
+            await asyncio.to_thread(ctrl._safe_send_oled, "ACTION", str(res["oled_text"]))
+        broadcast_event(
+            {
+                "type": "action",
+                "tool": "open_website",
+                "ok": bool(res.get("ok")),
+                "summary": res.get("summary", ""),
+                "oled_text": res.get("oled_text", ""),
+            }
+        )
+        return res
+
+    @app.post("/api/media/control")
+    async def media_control_route(req: MediaControlRequest) -> dict[str, Any]:
+        res = await asyncio.to_thread(app_launcher.media_control, req.action)
+        ctrl = state["controller"]
+        if ctrl is not None and res.get("ok") and res.get("oled_text"):
+            await asyncio.to_thread(ctrl._safe_send_oled, "ACTION", str(res["oled_text"]))
+        broadcast_event(
+            {
+                "type": "action",
+                "tool": "media_control",
+                "ok": bool(res.get("ok")),
+                "summary": res.get("summary", ""),
+                "oled_text": res.get("oled_text", ""),
+            }
+        )
         return res
 
     @app.websocket("/ws/live")

@@ -19,7 +19,7 @@ enum BotState : uint8_t {
   STATE_LISTENING,
   STATE_THINKING,
   STATE_SPEAKING,
-  STATE_MUSIC,
+  STATE_ACTION,
   STATE_ERROR
 };
 
@@ -29,6 +29,7 @@ bool lastBtnState = HIGH;
 #define RELEASE_COOLDOWN_MS 700UL
 #define PRESS_DEBOUNCE_MS 30UL
 #define THINKING_TIMEOUT_MS 18000UL
+#define ACTION_HOLD_MS 2200UL
 
 char serialBuf[92];
 uint8_t serialIdx = 0;
@@ -227,36 +228,23 @@ void drawEmoFrame() {
     } else {
       rh = (eh * 3) / 4;
     }
-  } else if (currentState == STATE_MUSIC && curSlide >= 65) {
+  } else if (currentState == STATE_ACTION && curSlide >= 65) {
     dy = (animPhase % 2 == 0) ? 0 : -1;
   }
 
   int16_t ly = ey + (eh - lh) / 2 + dy;
   int16_t ry = ey + (eh - rh) / 2 + dy;
 
-  if (currentState == STATE_MUSIC && curSlide >= 65) {
-    // Centered bold arched ^ ^ happy singing eyes + centered singing mouth + floating note
-    int16_t mLy = 3 + dy;
-    int16_t mRy = 3 + dy;
+  if (currentState == STATE_ACTION && curSlide >= 65) {
+    // Centered happy ^ ^ confirmation eyes + cute smile
+    int16_t mLy = 4 + dy;
+    int16_t mRy = 4 + dy;
     display.fillRoundRect(34, mLy, 22, 15, 7, SSD1306_WHITE);
     display.fillCircle(45, mLy + 14, 10, SSD1306_BLACK);
     display.fillRoundRect(72, mRy, 22, 15, 7, SSD1306_WHITE);
     display.fillCircle(83, mRy + 14, 10, SSD1306_BLACK);
-
-    // Centered animated singing mouth below/between the eyes
-    if (animPhase % 2 == 0) {
-      display.fillCircle(64, 19, 5, SSD1306_WHITE);
-      display.fillCircle(64, 19, 2, SSD1306_BLACK);
-    } else {
-      display.fillRoundRect(58, 16, 12, 6, 3, SSD1306_WHITE);
-      display.fillRect(58, 15, 12, 2, SSD1306_BLACK);
-    }
-
-    // Floating eighth-note glyph neatly at top-right (high & clear of bottom-right)
-    int16_t noteY = (animPhase % 2 == 0) ? 4 : 2;
-    display.fillCircle(110, noteY + 9, 2, SSD1306_WHITE);
-    display.drawFastVLine(112, noteY, 10, SSD1306_WHITE);
-    display.drawLine(112, noteY, 116, noteY + 2, SSD1306_WHITE);
+    display.fillRoundRect(58, 16, 12, 6, 3, SSD1306_WHITE);
+    display.fillRect(58, 15, 12, 2, SSD1306_BLACK);
   } else {
     display.fillRoundRect(lx + dx, ly, ew, lh, er, SSD1306_WHITE);
     display.fillRoundRect(rx + dx, ry, ew, rh, er, SSD1306_WHITE);
@@ -338,25 +326,11 @@ void drawEmoFrame() {
       display.setTextWrap(false);
       display.setCursor(0, 22);
       printWrapped(bodyBuf, 21, 4);
-    } else if (currentState == STATE_MUSIC) {
-      // Centrally aligned song title + singer below PIPPO's singing face (zero extra SRAM)
-      const char* tabSep = strchr(bodyBuf, '\t');
-      if (tabSep == nullptr) {
-        tabSep = strstr(bodyBuf, " - ");
-      }
+    } else if (currentState == STATE_ACTION) {
       display.setTextColor(SSD1306_WHITE);
       display.setTextSize(1);
       display.setTextWrap(false);
-      if (tabSep != nullptr) {
-        size_t songLen = (size_t)(tabSep - bodyBuf);
-        const char* singerStart = (*tabSep == '\t') ? (tabSep + 1) : (tabSep + 3);
-        size_t singerLen = strlen(singerStart);
-        int16_t songY = (songLen <= 18) ? 34 : 30;
-        printCenteredSlice(bodyBuf, songLen, songY, 18, 2);
-        printCenteredSlice(singerStart, singerLen, 52, 18, 1);
-      } else {
-        printCenteredSlice(bodyBuf, strlen(bodyBuf), 34, 18, 3);
-      }
+      printCenteredSlice(bodyBuf, strlen(bodyBuf), 34, 18, 2);
     }
   }
 
@@ -368,7 +342,7 @@ void transitionTo(BotState nextState, const char* msg) {
   bool stateChanged = (nextState != currentState);
   currentState = nextState;
 
-  if (nextState == STATE_LISTENING || nextState == STATE_SPEAKING || nextState == STATE_MUSIC) {
+  if (nextState == STATE_LISTENING || nextState == STATE_SPEAKING || nextState == STATE_ACTION) {
     targetSlide = 100;
   } else {
     targetSlide = 0;
@@ -402,7 +376,8 @@ void transitionTo(BotState nextState, const char* msg) {
     animPhase = 0;
     lastAnimMs = millis();
     needsRedraw = true;
-  } else if (nextState == STATE_MUSIC) {
+  } else if (nextState == STATE_ACTION) {
+    stateEnteredMs = millis();
     needsRedraw = true;
   }
 }
@@ -429,8 +404,8 @@ void handleSerialCommand(char* line) {
     transitionTo(STATE_THINKING, "");
   } else if (strcmp(status, "SPEAKING") == 0) {
     transitionTo(STATE_SPEAKING, msg);
-  } else if (strcmp(status, "MUSIC") == 0) {
-    transitionTo(STATE_MUSIC, msg);
+  } else if (strcmp(status, "ACTION") == 0) {
+    transitionTo(STATE_ACTION, msg);
   } else if (strcmp(status, "ERROR") == 0) {
     transitionTo(STATE_ERROR, msg);
   } else if (strcmp(status, "SLEEP") == 0 || strcmp(status, "OFFLINE") == 0) {
@@ -540,9 +515,13 @@ void updateAnimations(unsigned long now) {
       lastAnimMs = now;
       needsRedraw = true;
     }
-  } else if (currentState == STATE_MUSIC) {
-    if (now - lastAnimMs >= 460) {
-      animPhase = (animPhase + 1) % 4;
+  } else if (currentState == STATE_ACTION) {
+    if (now - stateEnteredMs >= ACTION_HOLD_MS) {
+      transitionTo(STATE_READY, "");
+      return;
+    }
+    if (now - lastAnimMs >= 450) {
+      animPhase = (animPhase + 1) % 2;
       lastAnimMs = now;
       needsRedraw = true;
     }

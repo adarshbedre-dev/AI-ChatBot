@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PIPPO — Voice Assistant</title>
-  <link rel="stylesheet" href="/styles.css?v=5" />
+  <link rel="stylesheet" href="/styles.css?v=6" />
 </head>
 <body>
   <div class="app-shell">
@@ -102,13 +102,24 @@
       </div>
     </aside>
 
-    <!-- Main Center Workspace: Centered Eyes + Spotify Now Playing + Active Chat -->
+    <!-- Main Center Workspace -->
     <main class="workspace">
       <header class="topbar">
-        <div class="topbar-title-wrap">
-          <span id="active-session-label" class="topbar-title">All Conversations</span>
-          <span id="active-session-sub" class="topbar-sub">Hold D2 or use the mic/input below</span>
+        <div class="topbar-left">
+          <div class="view-tabs" role="tablist" aria-label="Workspace tabs">
+            <button id="tab-assistant-btn" class="view-tab is-active" data-view="assistant" type="button">
+              Assistant
+            </button>
+            <button id="tab-apps-btn" class="view-tab" data-view="apps" type="button">
+              Apps & Media
+            </button>
+          </div>
+          <div class="topbar-title-wrap">
+            <span id="active-session-label" class="topbar-title">All Conversations</span>
+            <span id="active-session-sub" class="topbar-sub">Hold D2 or use the mic/input below</span>
+          </div>
         </div>
+
         <div class="theme-bar" role="group" aria-label="UI Theme">
           <span class="theme-label">Theme</span>
           <button class="theme-chip is-active" data-theme-choice="cyber" type="button" title="Cyber OLED">Cyber</button>
@@ -119,100 +130,111 @@
         </div>
       </header>
 
-      <!-- Centered Hero Eyes & Music Stage -->
-      <section class="hero-center">
-        <section class="emo-oled" id="emo-oled" data-state="offline" aria-live="polite">
-          <div class="emo-stage">
-            <div class="emo-face">
-              <span class="emo-eye left"></span>
-              <span id="emo-mouth" class="emo-mouth" aria-hidden="true"></span>
-              <span class="emo-eye right"></span>
-            </div>
-            <div class="emo-listening-panel" aria-hidden="true">
-              <div class="emo-listening-bars">
-                <span></span><span></span><span></span><span></span><span></span>
+      <!-- Assistant View: Centered Eyes + Clean Chat Feed + Composer -->
+      <div id="assistant-view" class="tab-view">
+        <section class="hero-center">
+          <section class="emo-oled" id="emo-oled" data-state="offline" aria-live="polite">
+            <div class="emo-stage">
+              <div class="emo-face">
+                <span class="emo-eye left"></span>
+                <span id="emo-mouth" class="emo-mouth" aria-hidden="true"></span>
+                <span class="emo-eye right"></span>
               </div>
-              <span class="emo-listening-text mono">Listening...</span>
+              <div class="emo-listening-panel" aria-hidden="true">
+                <div class="emo-listening-bars">
+                  <span></span><span></span><span></span><span></span><span></span>
+                </div>
+                <span class="emo-listening-text mono">Listening...</span>
+              </div>
+              <div class="emo-thinking-dots" aria-hidden="true">
+                <span></span><span></span><span></span>
+              </div>
+              <pre id="emo-subtitle" class="emo-subtitle mono"></pre>
             </div>
-            <div class="emo-thinking-dots" aria-hidden="true">
-              <span></span><span></span><span></span>
+            <div class="emo-readout">
+              <span id="state-pill" class="state-pill">OFFLINE</span>
+              <p id="state-detail" class="state-detail">Connecting to bot...</p>
             </div>
-            <div class="emo-music-notes" aria-hidden="true">
-              <span>♪</span><span>♫</span>
-            </div>
-            <pre id="emo-subtitle" class="emo-subtitle mono"></pre>
-          </div>
-          <div class="emo-readout">
-            <span id="state-pill" class="state-pill">OFFLINE</span>
-            <p id="state-detail" class="state-detail">Connecting to bot...</p>
-          </div>
+          </section>
         </section>
 
-        <!-- Centered Spotify Poster + Song & Singer Card + Quick Play -->
-        <section id="now-playing-card" class="now-playing" aria-label="Spotify Now Playing">
-          <div class="np-main">
-            <div class="np-poster-wrap">
-              <img id="np-poster" class="np-poster hidden" alt="Album poster" />
-              <div id="np-poster-fallback" class="np-poster-fallback" aria-hidden="true">♫</div>
+        <section id="feed" class="feed" aria-label="Conversation history"></section>
+
+        <form id="composer" class="composer">
+          <button id="mic-btn" class="btn btn-mic" type="button" title="Click to speak from laptop mic">
+            🎤
+          </button>
+          <input
+            id="prompt-input"
+            type="text"
+            placeholder="Ask PIPPO anything (or say 'Open Spotify', 'Open Chrome')..."
+            maxlength="2000"
+            autocomplete="off"
+            required
+          />
+          <label class="speak-toggle" title="Speak answer aloud and show subtitles on OLED">
+            <input id="speak-checkbox" type="checkbox" checked />
+            <span>Speak</span>
+          </label>
+          <button id="send-btn" class="btn btn-primary" type="submit">Send</button>
+        </form>
+      </div>
+
+      <!-- Apps & Media Tab: Only opens when clicked -->
+      <section id="apps-view" class="tab-view apps-view hidden" aria-label="Apps & Media Controls">
+        <div class="apps-container">
+          <div class="apps-section">
+            <div class="apps-section-head">
+              <h2>Desktop Applications</h2>
+              <span class="apps-hint">Click to launch, or ask PIPPO by voice</span>
             </div>
-            <div class="np-info">
-              <span id="np-badge" class="np-badge">Spotify Idle</span>
-              <div id="np-song" class="np-song">Nothing playing</div>
-              <div id="np-singer" class="np-singer">Ask PIPPO or search a song below</div>
+            <div id="apps-grid" class="apps-grid"></div>
+          </div>
+
+          <div class="apps-section">
+            <div class="apps-section-head">
+              <h2>Web & Search Launcher</h2>
+              <span class="apps-hint">Open a website or search Google / YouTube</span>
             </div>
-            <div class="np-controls">
-              <button id="np-prev-btn" class="np-btn" type="button" title="Previous track">⏮</button>
-              <button id="np-toggle-btn" class="np-btn np-btn-main" type="button" title="Play / Pause">⏯</button>
-              <button id="np-next-btn" class="np-btn" type="button" title="Skip / Next track">⏭</button>
-              <button id="np-open-btn" class="np-btn np-btn-open" type="button" title="Open Spotify">Open</button>
+            <form id="web-launch-form" class="web-launch-form">
+              <input
+                id="web-target-input"
+                type="text"
+                placeholder="Enter URL, site name (youtube, github), or search query..."
+                maxlength="250"
+                required
+              />
+              <select id="web-kind-select" aria-label="Launch type">
+                <option value="url">Open Site / URL</option>
+                <option value="google">Google Search</option>
+                <option value="youtube">YouTube Search</option>
+              </select>
+              <button class="btn btn-primary btn-sm" type="submit">Launch</button>
+            </form>
+            <div id="site-shortcuts" class="site-shortcuts"></div>
+          </div>
+
+          <div class="apps-section">
+            <div class="apps-section-head">
+              <h2>Instant Media & Volume Keys</h2>
+              <span class="apps-hint">Zero-lag Windows hardware keys</span>
+            </div>
+            <div class="media-bar">
+              <button class="btn btn-ghost btn-sm media-key-btn" data-media-action="previous" type="button">⏮ Previous</button>
+              <button class="btn btn-primary btn-sm media-key-btn" data-media-action="play_pause" type="button">⏯ Play / Pause</button>
+              <button class="btn btn-ghost btn-sm media-key-btn" data-media-action="next" type="button">⏭ Next</button>
+              <button class="btn btn-ghost btn-sm media-key-btn" data-media-action="volume_down" type="button">🔉 Vol -</button>
+              <button class="btn btn-ghost btn-sm media-key-btn" data-media-action="volume_up" type="button">🔊 Vol +</button>
+              <button class="btn btn-ghost btn-sm media-key-btn" data-media-action="mute" type="button">🔇 Mute</button>
             </div>
           </div>
-          <form id="spotify-play-form" class="np-search">
-            <input
-              id="spotify-query-input"
-              type="text"
-              placeholder="Play a song on Spotify (e.g. Believer)..."
-              maxlength="140"
-              autocomplete="off"
-            />
-            <button id="spotify-play-btn" class="btn btn-primary btn-sm" type="submit">Play</button>
-          </form>
-        </section>
-
-        <div class="quick-actions">
-          <button class="quick-chip" data-prompt="Open Spotify" type="button">Open Spotify</button>
-          <button class="quick-chip" data-spotify="next" type="button">Skip Song</button>
-          <button class="quick-chip" data-spotify="play_pause" type="button">Pause / Resume</button>
-          <button class="quick-chip" data-prompt="What song is playing right now?" type="button">What's Playing?</button>
-          <button class="quick-chip" data-prompt="Tell me a quick witty joke." type="button">Quick Joke</button>
         </div>
       </section>
-
-      <section id="feed" class="feed" aria-label="Conversation history"></section>
-
-      <form id="composer" class="composer">
-        <button id="mic-btn" class="btn btn-mic" type="button" title="Click or hold to speak from laptop mic">
-          🎤
-        </button>
-        <input
-          id="prompt-input"
-          type="text"
-          placeholder="Ask PIPPO anything..."
-          maxlength="2000"
-          autocomplete="off"
-          required
-        />
-        <label class="speak-toggle" title="Speak answer aloud and show subtitles on OLED">
-          <input id="speak-checkbox" type="checkbox" checked />
-          <span>Speak</span>
-        </label>
-        <button id="send-btn" class="btn btn-primary" type="submit">Send</button>
-      </form>
     </main>
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script src="/app.js?v=5"></script>
+  <script src="/app.js?v=6"></script>
 </body>
 </html>

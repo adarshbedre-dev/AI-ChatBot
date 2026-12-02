@@ -15,7 +15,7 @@ from typing import Any, Callable
 from xml.sax.saxutils import escape as xml_escape
 
 import db
-import spotify_assistant
+import app_launcher
 
 try:
     import edge_tts
@@ -53,12 +53,6 @@ WAV_FILE = str(BASE_DIR / "temp_input.wav")
 GROQ_MODEL = os.getenv("GROQ_MODEL", "whisper-large-v3-turbo").strip() or "whisper-large-v3-turbo"
 MEMORY_TURNS = max(0, int(os.getenv("MEMORY_TURNS", "6")))
 IDLE_TIMEOUT_SECONDS = max(0, int(os.getenv("IDLE_TIMEOUT_SECONDS", "240")))
-AUTO_PAUSE_MEDIA = os.getenv("AUTO_PAUSE_MEDIA", "1").strip().lower() not in (
-    "0",
-    "false",
-    "no",
-    "off",
-)
 GROQ_FALLBACK_MODELS = [
     m.strip()
     for m in os.getenv("GROQ_FALLBACK_MODELS", "openai/gpt-oss-20b,qwen/qwen3.8-27b").split(",")
@@ -116,10 +110,10 @@ def build_system_instruction(
         f"Your personality is {bot_personality}. "
         "Always give the clear, accurate answer first without hiding the meaning in drama, "
         "and avoid generic boilerplate phrases like 'As an AI' or 'How can I help you today'. "
-        "When the user asks to open Spotify, play a song or artist, change or switch the song, "
-        "pause, resume, skip tracks, or check what is playing, ALWAYS call the matching Spotify tool "
-        "(use play_spotify_song if they name a song or artist even when another song is playing, "
-        "and control_spotify with action='next' if they ask to skip or change the song) before answering concisely. "
+        "When the user asks to open a desktop app (such as Spotify, Chrome, Edge, VS Code, "
+        "WhatsApp, Calculator, Notepad, File Explorer, Terminal, Settings, Paint, or Camera), "
+        "open a website, search Google or YouTube, or pause/play/skip media or adjust volume, "
+        "ALWAYS call the matching tool (open_app, open_website, or media_control) before replying concisely. "
         "Reply in 1 to 2 short, punchy sentences without markdown or emojis."
     )
 
@@ -724,7 +718,7 @@ class GeminiResponder:
                 description=spec["description"],
                 parameters_json_schema=spec["parameters"],
             )
-            for spec in spotify_assistant.SPOTIFY_TOOL_SPECS
+            for spec in app_launcher.APP_TOOL_SPECS
         ]
         return [types.Tool(function_declarations=declarations)]
 
@@ -740,7 +734,7 @@ class GeminiResponder:
                     "parameters": spec["parameters"],
                 },
             }
-            for spec in spotify_assistant.SPOTIFY_TOOL_SPECS
+            for spec in app_launcher.APP_TOOL_SPECS
         ]
 
     def _create_chat(self, model_name: str):
@@ -938,13 +932,9 @@ class VoiceAssistantController:
         on_idle_timeout: Callable[[], None] | None = None,
         wait_for_ui_wake: bool = False,
         ui_wake_timeout_seconds: float = 12.0,
-        auto_pause_media: bool = AUTO_PAUSE_MEDIA,
-        spotify_controller: spotify_assistant.SpotifyDesktopController | None = None,
     ):
         groq_key, gemini_key = load_api_keys()
         self.groq_client = Groq(api_key=groq_key, timeout=10.0)
-        self.spotify = spotify_controller or spotify_assistant.SpotifyDesktopController()
-        self.auto_pause_media = bool(auto_pause_media)
         self.gemini = GeminiResponder(
             gemini_key,
             groq_client=self.groq_client,
@@ -983,17 +973,6 @@ class VoiceAssistantController:
         self.port: str | None = None
         self.status = "STARTING"
         self.last_error: str | None = None
-        self._last_np_sig: tuple[str, str, str, str, bool] | None = None
-        self._last_now_playing: dict[str, Any] = {
-            "status": "closed",
-            "song": "",
-            "singer": "",
-            "album": "",
-            "poster_url": "",
-            "app_id": "",
-            "paused_by_pippo": False,
-        }
-        self._last_music_label = ""
 
     def notify_ui_ready(self) -> None:
         with self._io_lock:
@@ -1103,97 +1082,33 @@ class VoiceAssistantController:
             "creator_name": self.identity["creator_name"],
             "bot_personality": self.identity["bot_personality"],
             "idle_timeout_seconds": self.idle_timeout_seconds,
-            "now_playing": dict(self._last_now_playing),
             "last_error": self.last_error,
         }
 
     def _execute_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
-        res = spotify_assistant.dispatch_spotify_tool(self.spotify, name, args)
+        res = app_launcher.dispatch_app_tool(name, args)
         self._emit(
             "action",
             tool=name,
             ok=bool(res.get("ok")),
             summary=res.get("summary", ""),
+            oled_text=res.get("oled_text", ""),
         )
-        np_data = res.get("now_playing")
-        if isinstance(np_data, dict):
-            self._publish_now_playing(np_data, update_oled=False)
         return res
 
-    @staticmethod
-    def _format_music_label(snap: dict[str, Any]) -> str:
-        song = str(snap.get("song") or "").strip()
-        singer = str(snap.get("singer") or "").strip()
-        if song and singer:
-            return f"{song} - {singer}"
-        return song or singer or "Playing Spotify"
-
-    @staticmethod
-    def _format_music_oled_payload(snap: dict[str, Any]) -> str:
-        song = _sanitize_oled_text(str(snap.get("song") or ""), max_len=36)
-        singer = _sanitize_oled_text(str(snap.get("singer") or ""), max_len=19)
-        if song and singer:
-            return f"{song}\t{singer}"
-        return song or singer or "Playing Spotify"
-
-    def _publish_now_playing(
-        self, snap: dict[str, Any] | None = None, *, update_oled: bool = True
-    ) -> dict[str, Any]:
-        data = dict(snap) if snap is not None else self.spotify.get_now_playing(include_poster=True)
-        sig = (
-            str(data.get("status") or ""),
-            str(data.get("song") or ""),
-            str(data.get("singer") or ""),
-            str(data.get("poster_url") or ""),
-            bool(data.get("paused_by_pippo", False)),
-        )
-        self._last_now_playing = data
-        if sig != self._last_np_sig:
-            self._last_np_sig = sig
-            self._emit("now_playing", now_playing=data)
-
-        if update_oled and self.ui_ready_event.is_set() and self.status in ("READY", "MUSIC"):
-            if data.get("status") == "playing" and data.get("song"):
-                label = self._format_music_label(data)
-                oled_payload = self._format_music_oled_payload(data)
-                if self.status != "MUSIC" or oled_payload != self._last_music_label:
-                    self._last_music_label = oled_payload
-                    self._safe_send_oled("MUSIC", oled_payload, preserve_tabs=True)
-                    self._set_status("MUSIC", label)
-            elif self.status == "MUSIC":
-                self._last_music_label = ""
-                self._safe_send_oled("READY", "Hold button to speak")
-                self._set_status("READY", "Hold button to speak")
-        return data
-
-    def _finish_turn_media(self, fallback_ready_detail: str = "Hold button to speak") -> None:
-        if self.auto_pause_media:
-            self.spotify.resume_if_paused()
-        snap = self.spotify.get_now_playing(include_poster=True)
-        self._publish_now_playing(snap, update_oled=False)
-        if snap.get("status") == "playing" and snap.get("song"):
-            label = self._format_music_label(snap)
-            oled_payload = self._format_music_oled_payload(snap)
-            self._last_music_label = oled_payload
-            self._safe_send_oled("MUSIC", oled_payload, preserve_tabs=True)
-            self._set_status("MUSIC", label)
-        else:
-            self._last_music_label = ""
-            if self.ser is not None and self.ser.is_open:
+    def _finish_turn_oled(self, fallback_ready_detail: str = "Hold button to speak") -> None:
+        actions = getattr(self.gemini, "last_actions", None) or []
+        action_oled = ""
+        for _name, res in reversed(actions):
+            if isinstance(res, dict) and res.get("ok") and res.get("oled_text"):
+                action_oled = str(res["oled_text"])
+                break
+        if self.ser is not None and self.ser.is_open:
+            if action_oled:
+                self._safe_send_oled("ACTION", action_oled)
+            else:
                 self._safe_send_oled("READY", fallback_ready_detail)
-            self._set_status("READY", fallback_ready_detail)
-
-    def get_now_playing_state(self) -> dict[str, Any]:
-        with self._io_lock:
-            return self._publish_now_playing(update_oled=True)
-
-    def control_spotify_action(self, action: str) -> dict[str, Any]:
-        with self._io_lock:
-            res = self.spotify.control_playback(action)
-            snap = res.get("now_playing")
-            if isinstance(snap, dict):
-                self._publish_now_playing(snap, update_oled=True)
-            return res
+        self._set_status("READY", fallback_ready_detail)
 
     def _safe_send_oled(
         self, status: str, text: str, *, preserve_tabs: bool = False
@@ -1233,13 +1148,12 @@ class VoiceAssistantController:
             raise ValueError("Audio payload cannot be empty.")
         with self._io_lock:
             self.touch_activity()
-            if self.auto_pause_media:
-                self.spotify.pause_if_playing()
-                self._publish_now_playing(update_oled=False)
             self._set_status("THINKING", "Transcribing voice...")
             transcript = self.transcribe_audio_bytes(audio_bytes, filename=filename)
         if not transcript:
-            self._finish_turn_media(fallback_ready_detail="Didn't catch that")
+            if self.ser is not None and self.ser.is_open:
+                self._safe_send_oled("READY", "Didn't catch that")
+            self._set_status("READY", "Didn't catch that")
             raise ValueError("Could not hear speech in recording.")
         return self.ask_text(transcript, speak=speak, source="voice")
 
@@ -1252,9 +1166,6 @@ class VoiceAssistantController:
 
         with self._io_lock:
             self.touch_activity()
-            if speak and self.auto_pause_media:
-                self.spotify.pause_if_playing()
-                self._publish_now_playing(update_oled=False)
             ready_detail = "Hold button to speak"
             try:
                 t0 = time.perf_counter()
@@ -1305,20 +1216,12 @@ class VoiceAssistantController:
                         pass
                 return turn
             finally:
-                if speak:
-                    self._finish_turn_media(fallback_ready_detail=ready_detail)
-                else:
-                    if self.ser is not None and self.ser.is_open:
-                        self._safe_send_oled("READY", ready_detail)
-                    self._set_status("READY", ready_detail)
+                self._finish_turn_oled(fallback_ready_detail=ready_detail)
 
     def _handle_voice_turn(self) -> None:
         assert self.ser is not None
         self.touch_activity()
         ready_detail = "Hold button to speak"
-        if self.auto_pause_media:
-            self.spotify.pause_if_playing()
-            self._publish_now_playing(update_oled=False)
 
         try:
             t0 = time.perf_counter()
@@ -1369,7 +1272,7 @@ class VoiceAssistantController:
             self.ser.reset_input_buffer()
             print("[READY] Hold button on D2 to speak...", flush=True)
         finally:
-            self._finish_turn_media(fallback_ready_detail=ready_detail)
+            self._finish_turn_oled(fallback_ready_detail=ready_detail)
 
     def _is_idle_expired(self) -> bool:
         return (
@@ -1380,7 +1283,6 @@ class VoiceAssistantController:
     def run(self, stop_event: threading.Event | None = None) -> None:
         timed_out = False
         self.touch_activity()
-        last_media_poll = time.monotonic()
         try:
             while stop_event is None or not stop_event.is_set():
                 if self._is_idle_expired():
@@ -1450,28 +1352,7 @@ class VoiceAssistantController:
                         if cmd == "BTN_DOWN":
                             self._handle_voice_turn()
                             self.touch_activity()
-                            last_media_poll = time.monotonic()
                             continue
-                    if (
-                        self.ui_ready_event.is_set()
-                        and self.status in ("READY", "MUSIC")
-                        and (time.monotonic() - last_media_poll) >= 1.5
-                    ):
-                        last_media_poll = time.monotonic()
-                        snap = self.spotify.get_now_playing(include_poster=False)
-                        track_changed = (
-                            snap.get("song", ""),
-                            snap.get("singer", ""),
-                        ) != (
-                            self._last_now_playing.get("song", ""),
-                            self._last_now_playing.get("singer", ""),
-                        )
-                        if track_changed and (snap.get("song") or snap.get("singer")):
-                            snap = self.spotify.get_now_playing(include_poster=True)
-                        elif not track_changed:
-                            snap["poster_url"] = self._last_now_playing.get("poster_url", "")
-                        with self._io_lock:
-                            self._publish_now_playing(snap, update_oled=True)
                     time.sleep(0.02)
 
                 except (serial.SerialException, OSError) as exc:
