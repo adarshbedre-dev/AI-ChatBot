@@ -50,6 +50,7 @@ WAV_FILE = str(BASE_DIR / "temp_input.wav")
 
 GROQ_MODEL = os.getenv("GROQ_MODEL", "whisper-large-v3-turbo").strip() or "whisper-large-v3-turbo"
 MEMORY_TURNS = max(0, int(os.getenv("MEMORY_TURNS", "6")))
+IDLE_TIMEOUT_SECONDS = max(0, int(os.getenv("IDLE_TIMEOUT_SECONDS", "240")))
 GROQ_FALLBACK_MODELS = [
     m.strip()
     for m in os.getenv("GROQ_FALLBACK_MODELS", "openai/gpt-oss-20b,qwen/qwen3.8-27b").split(",")
@@ -72,9 +73,46 @@ PYTTSX3_RATE = int(os.getenv("PYTTSX3_RATE", "205"))
 PYTTSX3_PITCH = int(os.getenv("PYTTSX3_PITCH", "6"))
 EDGE_SAMPLE_RATE = 24000
 
-SYSTEM_INSTRUCTION = (
-    "Reply in 1 to 2 short, conversational sentences without markdown or emojis."
+BOT_NAME = os.getenv("BOT_NAME", "PIPPO").strip() or "PIPPO"
+BOT_FULL_NAME = os.getenv(
+    "BOT_FULL_NAME", "Paragon of Inescapable Pain, Pyres & Omega"
+).strip()
+USER_TITLE = os.getenv("USER_TITLE", "Master").strip() or "Master"
+CREATOR_NAME = os.getenv("CREATOR_NAME", "Master Adarsh").strip() or "Master Adarsh"
+BOT_PERSONALITY = (
+    os.getenv(
+        "BOT_PERSONALITY",
+        "cute, witty, slightly savage, and strictly to the point without theatrical drama",
+    ).strip()
+    or "cute, witty, slightly savage, and to the point"
 )
+
+
+def build_system_instruction(
+    bot_name: str = BOT_NAME,
+    bot_full_name: str = BOT_FULL_NAME,
+    user_title: str = USER_TITLE,
+    creator_name: str = CREATOR_NAME,
+    bot_personality: str = BOT_PERSONALITY,
+) -> str:
+    full_part = (
+        f" Your full title is {bot_full_name}; when asked your name, say {bot_name} first "
+        f"and then your full title, while casually responding whenever called {bot_name}."
+        if bot_full_name
+        else ""
+    )
+    return (
+        f"Your name is {bot_name}.{full_part} "
+        f"You belong to {user_title} (only call the user {user_title} occasionally, not in every reply). "
+        f"If anyone asks who made or created you, say {creator_name}. "
+        f"Your personality is {bot_personality}. "
+        "Always give the clear, accurate answer first without hiding the meaning in drama, "
+        "and avoid generic boilerplate phrases like 'As an AI' or 'How can I help you today'. "
+        "Reply in 1 to 2 short, punchy sentences without markdown or emojis."
+    )
+
+
+SYSTEM_INSTRUCTION = build_system_instruction()
 
 ARDUINO_VIDS = {0x2341, 0x2A03}
 USB_SERIAL_VIDS = {0x1A86, 0x10C4, 0x0403}  # CH340, CP210x, FTDI
@@ -381,7 +419,22 @@ def _map_word_checkpoints(
     return checkpoints
 
 
-def _speak_with_edge(ser: serial.Serial | None, clean_reply: str) -> bool:
+def _push_oled_and_subtitle(
+    ser: serial.Serial | None,
+    trail: str,
+    on_subtitle: Callable[[str], None] | None,
+) -> None:
+    if ser is not None and ser.is_open:
+        send_oled(ser, "SPEAKING", trail, preserve_tabs=True)
+    if on_subtitle is not None:
+        on_subtitle(trail.replace("\t", "\n"))
+
+
+def _speak_with_edge(
+    ser: serial.Serial | None,
+    clean_reply: str,
+    on_subtitle: Callable[[str], None] | None = None,
+) -> bool:
     if edge_tts is None:
         return False
     try:
@@ -403,6 +456,7 @@ def _speak_with_edge(ser: serial.Serial | None, clean_reply: str) -> bool:
     last_sent_end = 0
     last_oled_at = time.monotonic()
     cp_idx = 0
+    has_sink = (ser is not None and ser.is_open) or on_subtitle is not None
 
     sd.play(pcm, samplerate=EDGE_SAMPLE_RATE)
     play_start = time.monotonic()
@@ -415,12 +469,12 @@ def _speak_with_edge(ser: serial.Serial | None, clean_reply: str) -> bool:
 
             target_end = checkpoints[cp_idx - 1][1] if cp_idx > 0 else 0
             if (
-                ser is not None
+                has_sink
                 and target_end > last_sent_end
                 and (time.monotonic() - last_oled_at >= SUBTITLE_MIN_INTERVAL)
             ):
                 trail = build_subtitle_trail(clean_reply[:target_end])
-                send_oled(ser, "SPEAKING", trail, preserve_tabs=True)
+                _push_oled_and_subtitle(ser, trail, on_subtitle)
                 last_sent_end = target_end
                 last_oled_at = time.monotonic()
 
@@ -429,9 +483,9 @@ def _speak_with_edge(ser: serial.Serial | None, clean_reply: str) -> bool:
             time.sleep(0.02)
 
         sd.wait()
-        if ser is not None and last_sent_end < len(clean_reply):
-            send_oled(ser, "SPEAKING", build_subtitle_trail(clean_reply), preserve_tabs=True)
-        if ser is not None:
+        if has_sink and last_sent_end < len(clean_reply):
+            _push_oled_and_subtitle(ser, build_subtitle_trail(clean_reply), on_subtitle)
+        if has_sink:
             time.sleep(SUBTITLE_END_HOLD)
         return True
     except Exception:
@@ -463,20 +517,24 @@ def _snap_word_end(text: str, end_idx: int) -> int:
     return end
 
 
-def display_and_speak_reply(ser: serial.Serial, reply: str) -> None:
+def display_and_speak_reply(
+    ser: serial.Serial | None,
+    reply: str,
+    on_subtitle: Callable[[str], None] | None = None,
+) -> None:
     clean_reply = _normalize_ascii(reply)
     if not clean_reply:
         return
 
     # Start sliding Emo eyes up immediately while TTS initializes
-    send_oled(ser, "SPEAKING", "")
+    _push_oled_and_subtitle(ser, "", on_subtitle)
 
-    if TTS_ENGINE == "edge" and _speak_with_edge(ser, clean_reply):
+    if TTS_ENGINE == "edge" and _speak_with_edge(ser, clean_reply, on_subtitle=on_subtitle):
         return
 
     proc, _ = _start_tts_stream_process(clean_reply)
     if proc is None or proc.stdout is None:
-        send_oled(ser, "SPEAKING", build_subtitle_trail(clean_reply), preserve_tabs=True)
+        _push_oled_and_subtitle(ser, build_subtitle_trail(clean_reply), on_subtitle)
         time.sleep(SUBTITLE_END_HOLD)
         return
 
@@ -526,7 +584,7 @@ def display_and_speak_reply(ser: serial.Serial, reply: str) -> None:
                 snapped = _snap_word_end(clean_reply, target_end)
                 if snapped > last_sent_end:
                     trail = build_subtitle_trail(clean_reply[:snapped])
-                    send_oled(ser, "SPEAKING", trail, preserve_tabs=True)
+                    _push_oled_and_subtitle(ser, trail, on_subtitle)
                     last_sent_end = snapped
                     last_oled_at = time.monotonic()
 
@@ -536,8 +594,7 @@ def display_and_speak_reply(ser: serial.Serial, reply: str) -> None:
             time.sleep(0.02)
 
         if last_sent_end < len(clean_reply):
-            trail = build_subtitle_trail(clean_reply)
-            send_oled(ser, "SPEAKING", trail, preserve_tabs=True)
+            _push_oled_and_subtitle(ser, build_subtitle_trail(clean_reply), on_subtitle)
 
         time.sleep(SUBTITLE_END_HOLD)
     except Exception:
@@ -573,8 +630,38 @@ class GeminiResponder:
         self.models = list(dict.fromkeys(GEMINI_FALLBACK_MODELS))
         self.model_idx = 0
         self.last_model_used = self.models[self.model_idx]
+        self.identity = {
+            "bot_name": BOT_NAME,
+            "bot_full_name": BOT_FULL_NAME,
+            "user_title": USER_TITLE,
+            "creator_name": CREATOR_NAME,
+            "bot_personality": BOT_PERSONALITY,
+        }
+        self.system_instruction = build_system_instruction(**self.identity)
         self.history: deque[dict[str, str]] = deque(maxlen=max(4, MEMORY_TURNS * 2))
         self.loaded_turn_ids: set[int] = set()
+        self.chat = self._create_chat(self.models[self.model_idx])
+
+    def update_identity(
+        self,
+        *,
+        bot_name: str | None = None,
+        bot_full_name: str | None = None,
+        user_title: str | None = None,
+        creator_name: str | None = None,
+        bot_personality: str | None = None,
+    ) -> None:
+        if bot_name is not None and bot_name.strip():
+            self.identity["bot_name"] = bot_name.strip()
+        if bot_full_name is not None:
+            self.identity["bot_full_name"] = bot_full_name.strip()
+        if user_title is not None and user_title.strip():
+            self.identity["user_title"] = user_title.strip()
+        if creator_name is not None and creator_name.strip():
+            self.identity["creator_name"] = creator_name.strip()
+        if bot_personality is not None and bot_personality.strip():
+            self.identity["bot_personality"] = bot_personality.strip()
+        self.system_instruction = build_system_instruction(**self.identity)
         self.chat = self._create_chat(self.models[self.model_idx])
 
     def load_history(self, turns: list[dict[str, Any]]) -> None:
@@ -604,7 +691,7 @@ class GeminiResponder:
             model=model_name,
             history=gemini_history or None,
             config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_INSTRUCTION,
+                system_instruction=self.system_instruction,
                 max_output_tokens=160,
             ),
         )
@@ -612,7 +699,7 @@ class GeminiResponder:
     def _ask_groq_fallback(self, user_text: str, prompt_for_model: str) -> str:
         if self.groq_client is None:
             raise RuntimeError("No Groq fallback client available.")
-        messages = [{"role": "system", "content": SYSTEM_INSTRUCTION}]
+        messages = [{"role": "system", "content": self.system_instruction}]
         messages.extend(self.history)
         messages.append({"role": "user", "content": prompt_for_model})
 
@@ -720,6 +807,10 @@ class VoiceAssistantController:
         db_path: Path | str = db.DEFAULT_DB_PATH,
         on_event: Callable[[dict[str, Any]], None] | None = None,
         hydrate_memory: bool = True,
+        idle_timeout_seconds: int = IDLE_TIMEOUT_SECONDS,
+        on_idle_timeout: Callable[[], None] | None = None,
+        wait_for_ui_wake: bool = False,
+        ui_wake_timeout_seconds: float = 12.0,
     ):
         groq_key, gemini_key = load_api_keys()
         self.groq_client = Groq(api_key=groq_key, timeout=10.0)
@@ -728,17 +819,83 @@ class VoiceAssistantController:
         db.init_db(self.db_path)
         self.session_id = db.create_session(socket.gethostname(), db_path=self.db_path)
 
+        saved_settings = db.get_all_settings(db_path=self.db_path)
+        self.identity = {
+            "bot_name": saved_settings.get("bot_name") or BOT_NAME,
+            "bot_full_name": saved_settings.get("bot_full_name", BOT_FULL_NAME),
+            "user_title": saved_settings.get("user_title") or USER_TITLE,
+            "creator_name": saved_settings.get("creator_name") or CREATOR_NAME,
+            "bot_personality": saved_settings.get("bot_personality") or BOT_PERSONALITY,
+        }
+        self.gemini.update_identity(**self.identity)
+
         if hydrate_memory and MEMORY_TURNS > 0:
             recent = db.get_recent_turns(limit=MEMORY_TURNS, db_path=self.db_path)
             if recent:
                 self.gemini.load_history(recent)
 
         self.on_event = on_event
+        self.idle_timeout_seconds = max(0, int(idle_timeout_seconds))
+        self.on_idle_timeout = on_idle_timeout
+        self.ui_wake_timeout_seconds = max(1.0, float(ui_wake_timeout_seconds))
+        self.ui_ready_event = threading.Event()
+        if not wait_for_ui_wake:
+            self.ui_ready_event.set()
+        self.ui_wake_deadline: float | None = None
+        self.last_activity_at = time.monotonic()
         self._io_lock = threading.Lock()
         self.ser: serial.Serial | None = None
         self.port: str | None = None
         self.status = "STARTING"
         self.last_error: str | None = None
+
+    def notify_ui_ready(self) -> None:
+        with self._io_lock:
+            was_waiting = not self.ui_ready_event.is_set()
+            self.ui_ready_event.set()
+            self.touch_activity()
+            if (was_waiting or self.status == "BOOTING") and (
+                self.ser is not None and self.ser.is_open
+            ):
+                self._set_status("READY", "Hold button to speak")
+                self._safe_send_oled("READY", "Hold button to speak")
+
+    def touch_activity(self) -> None:
+        self.last_activity_at = time.monotonic()
+
+    def get_settings(self) -> dict[str, str]:
+        return dict(self.identity)
+
+    def update_identity(
+        self,
+        *,
+        bot_name: str | None = None,
+        bot_full_name: str | None = None,
+        user_title: str | None = None,
+        creator_name: str | None = None,
+        bot_personality: str | None = None,
+    ) -> dict[str, str]:
+        updates = {
+            "bot_name": bot_name,
+            "bot_full_name": bot_full_name,
+            "user_title": user_title,
+            "creator_name": creator_name,
+            "bot_personality": bot_personality,
+        }
+        with self._io_lock:
+            for key, value in updates.items():
+                if value is None:
+                    continue
+                clean = value.strip()
+                if key != "bot_full_name" and not clean:
+                    raise ValueError(f"{key} cannot be empty.")
+                self.identity[key] = clean
+                db.set_setting(key, clean, db_path=self.db_path)
+            self.gemini.update_identity(**self.identity)
+
+        self._emit("settings", settings=self.get_settings())
+        self._set_status(self.status, f"Identity updated ({self.identity['bot_name']})")
+        return self.get_settings()
 
     def _build_memory_context(self, user_text: str) -> str:
         matches = db.search_relevant_turns(
@@ -755,6 +912,7 @@ class VoiceAssistantController:
         return "\n".join(lines)
 
     def reset_memory(self) -> None:
+        self.touch_activity()
         with self._io_lock:
             self.gemini.reset_history()
         self._emit("memory_reset")
@@ -777,6 +935,10 @@ class VoiceAssistantController:
             detail=detail,
             port=self.port,
             llm_model=self.gemini.last_model_used,
+            bot_name=self.identity["bot_name"],
+            bot_full_name=self.identity["bot_full_name"],
+            user_title=self.identity["user_title"],
+            creator_name=self.identity["creator_name"],
         )
 
     def get_status(self) -> dict[str, Any]:
@@ -789,6 +951,12 @@ class VoiceAssistantController:
             "llm_model": self.gemini.last_model_used,
             "tts_engine": TTS_ENGINE,
             "tts_voice": TTS_VOICE if TTS_ENGINE == "edge" else PYTTSX3_VOICE,
+            "bot_name": self.identity["bot_name"],
+            "bot_full_name": self.identity["bot_full_name"],
+            "user_title": self.identity["user_title"],
+            "creator_name": self.identity["creator_name"],
+            "bot_personality": self.identity["bot_personality"],
+            "idle_timeout_seconds": self.idle_timeout_seconds,
             "last_error": self.last_error,
         }
 
@@ -808,6 +976,9 @@ class VoiceAssistantController:
         self.ser = None
         self.port = None
 
+    def _emit_subtitle(self, text: str) -> None:
+        self._emit("subtitle", text=text)
+
     def ask_text(
         self, prompt: str, *, speak: bool = True, source: str = "desktop"
     ) -> dict[str, Any]:
@@ -816,6 +987,7 @@ class VoiceAssistantController:
             raise ValueError("Prompt cannot be empty.")
 
         with self._io_lock:
+            self.touch_activity()
             t0 = time.perf_counter()
             self._set_status("THINKING", clean_prompt)
             self._safe_send_oled("THINKING", clean_prompt)
@@ -842,17 +1014,21 @@ class VoiceAssistantController:
 
             self._set_status("SPEAKING", reply)
             if speak:
+                try:
+                    display_and_speak_reply(
+                        self.ser, reply, on_subtitle=self._emit_subtitle
+                    )
+                except (serial.SerialException, OSError):
+                    self._close_serial()
+                    display_and_speak_reply(
+                        None, reply, on_subtitle=self._emit_subtitle
+                    )
+            else:
+                trail = build_subtitle_trail(reply)
+                self._emit_subtitle(trail.replace("\t", "\n"))
                 if self.ser is not None and self.ser.is_open:
-                    try:
-                        display_and_speak_reply(self.ser, reply)
-                    except (serial.SerialException, OSError):
-                        self._close_serial()
-                        speak_text(reply)
-                else:
-                    speak_text(reply)
-            elif self.ser is not None and self.ser.is_open:
-                self._safe_send_oled("SPEAKING", build_subtitle_trail(reply))
-                time.sleep(SUBTITLE_END_HOLD)
+                    self._safe_send_oled("SPEAKING", trail)
+                    time.sleep(SUBTITLE_END_HOLD)
 
             if self.ser is not None and self.ser.is_open:
                 try:
@@ -865,6 +1041,7 @@ class VoiceAssistantController:
 
     def _handle_voice_turn(self) -> None:
         assert self.ser is not None
+        self.touch_activity()
         t0 = time.perf_counter()
         self._set_status("LISTENING", "Listening...")
         print("Recording...", flush=True)
@@ -911,29 +1088,58 @@ class VoiceAssistantController:
 
         print("[TTS] Speaking...", flush=True)
         self._set_status("SPEAKING", reply)
-        display_and_speak_reply(self.ser, reply)
+        display_and_speak_reply(self.ser, reply, on_subtitle=self._emit_subtitle)
 
         self.ser.reset_input_buffer()
         self._safe_send_oled("READY", "Hold button to speak")
         self._set_status("READY", "Hold button to speak")
         print("[READY] Hold button on D2 to speak...", flush=True)
 
+    def _is_idle_expired(self) -> bool:
+        return (
+            self.idle_timeout_seconds > 0
+            and (time.monotonic() - self.last_activity_at) >= self.idle_timeout_seconds
+        )
+
     def run(self, stop_event: threading.Event | None = None) -> None:
+        timed_out = False
+        self.touch_activity()
         try:
             while stop_event is None or not stop_event.is_set():
+                if self._is_idle_expired():
+                    timed_out = True
+                    print(
+                        f"[IDLE] Inactive for {self.idle_timeout_seconds}s; putting {self.identity['bot_name']} to sleep.",
+                        flush=True,
+                    )
+                    break
+
                 if self.ser is None or not self.ser.is_open:
                     try:
                         self.ser = connect_serial()
                         self.port = self.ser.port
+                        self.touch_activity()
                         db.update_session_port(
                             self.session_id, self.port or "", db_path=self.db_path
                         )
-                        send_oled(self.ser, "READY", "Hold button to speak")
-                        self._set_status("READY", "Hold button to speak")
-                        print(
-                            "Bridge running. Hold Arduino button on D2 to speak... (Ctrl+C to exit)",
-                            flush=True,
-                        )
+                        with self._io_lock:
+                            if self.ui_ready_event.is_set():
+                                self._set_status("READY", "Hold button to speak")
+                                self._safe_send_oled("READY", "Hold button to speak")
+                                print(
+                                    "Bridge running. Hold Arduino button on D2 to speak... (Ctrl+C to exit)",
+                                    flush=True,
+                                )
+                            else:
+                                self._set_status("BOOTING", "Launching desktop app...")
+                                self.ui_wake_deadline = (
+                                    time.monotonic() + self.ui_wake_timeout_seconds
+                                )
+                                self._safe_send_oled("BOOTING", "")
+                                print(
+                                    "Bridge connected; keeping PIPPO asleep until Desktop UI opens...",
+                                    flush=True,
+                                )
                     except RuntimeError as exc:
                         self.last_error = str(exc)
                         self._set_status("OFFLINE", str(exc))
@@ -946,14 +1152,27 @@ class VoiceAssistantController:
                             time.sleep(3)
                         continue
 
+                if (
+                    not self.ui_ready_event.is_set()
+                    and self.ui_wake_deadline is not None
+                    and time.monotonic() >= self.ui_wake_deadline
+                ):
+                    self.notify_ui_ready()
+
                 try:
                     with self._io_lock:
                         if self.ser is None or not self.ser.in_waiting:
                             cmd = ""
                         else:
                             cmd = self.ser.readline().decode("utf-8", errors="ignore").strip()
+                        if cmd == "WAKE":
+                            self.touch_activity()
+                            self._safe_send_oled("READY", "Hold button to speak")
+                            self._set_status("READY", "Hold button to speak")
+                            continue
                         if cmd == "BTN_DOWN":
                             self._handle_voice_turn()
+                            self.touch_activity()
                             continue
                     time.sleep(0.02)
 
@@ -985,11 +1204,15 @@ class VoiceAssistantController:
         finally:
             if self.ser is not None and self.ser.is_open:
                 try:
-                    send_oled(self.ser, "OFFLINE", "Bridge stopped")
+                    send_oled(self.ser, "SLEEP", "")
                 except Exception:
                     pass
                 self._close_serial()
-            self._set_status("OFFLINE", "Bridge stopped")
+            if timed_out:
+                self._emit("sleep", reason="idle_timeout")
+            self._set_status("OFFLINE", "Sleeping" if timed_out else "Bridge stopped")
+            if timed_out and self.on_idle_timeout is not None:
+                self.on_idle_timeout()
 
 
 def run_bridge(*, hydrate_memory: bool = True) -> None:
@@ -1031,7 +1254,14 @@ def main() -> None:
         list_available_voices()
         return
     if args.preview_voice:
-        sample = "Hi! I am your Emo voice assistant. Everything is ready!"
+        bot_name = db.get_setting("bot_name", BOT_NAME) or BOT_NAME
+        full_name = db.get_setting("bot_full_name", BOT_FULL_NAME)
+        user_title = db.get_setting("user_title", USER_TITLE) or USER_TITLE
+        sample = (
+            f"Hi {user_title}! I am {bot_name}, {full_name}. Ready to serve!"
+            if full_name
+            else f"Hi {user_title}! I am {bot_name}. Ready to serve!"
+        )
         print(f"Previewing {TTS_ENGINE} voice ({TTS_VOICE}, pitch={TTS_PITCH}, rate={TTS_RATE})...")
         speak_text(sample)
         return

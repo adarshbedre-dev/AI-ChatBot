@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PIPPO — Voice Assistant</title>
+  <link rel="stylesheet" href="/styles.css?v=2" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <header class="brand">
+        <div class="brand-left">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <span id="brand-title" class="brand-title">PIPPO</span>
+          <button id="toggle-identity-btn" class="icon-btn" type="button" title="Edit bot identity & persona">✎</button>
+        </div>
+        <span id="ws-badge" class="ws-badge is-offline" title="WebSocket connection">
+          <span class="ws-dot"></span>
+          <span id="ws-label">Connecting</span>
+        </span>
+      </header>
+
+      <form id="identity-form" class="host-box identity-form hidden">
+        <input id="id-bot-name" type="text" placeholder="Bot name (e.g. PIPPO)" maxlength="40" required />
+        <input id="id-full-name" type="text" placeholder="Full title (optional)" maxlength="160" />
+        <input id="id-user-title" type="text" placeholder="Call you (e.g. Master)" maxlength="40" required />
+        <input id="id-creator" type="text" placeholder="Creator (e.g. Master Adarsh)" maxlength="80" required />
+        <input id="id-persona" type="text" placeholder="Personality traits..." maxlength="240" required />
+        <div class="host-actions">
+          <button type="submit" class="btn btn-primary btn-sm">Save Identity</button>
+          <button type="button" id="identity-cancel-btn" class="btn btn-ghost btn-sm">Cancel</button>
+        </div>
+      </form>
+
+      <section class="emo-oled" id="emo-oled" data-state="offline" aria-live="polite">
+        <div class="emo-stage">
+          <div class="emo-face">
+            <span class="emo-eye left"></span>
+            <span id="emo-mouth" class="emo-mouth" aria-hidden="true"></span>
+            <span class="emo-eye right"></span>
+          </div>
+          <div class="emo-listening-panel" aria-hidden="true">
+            <div class="emo-listening-bars">
+              <span></span><span></span><span></span><span></span><span></span>
+            </div>
+            <span class="emo-listening-text mono">Listening...</span>
+          </div>
+          <div class="emo-thinking-dots" aria-hidden="true">
+            <span></span><span></span><span></span>
+          </div>
+          <pre id="emo-subtitle" class="emo-subtitle mono"></pre>
+        </div>
+        <div class="emo-readout">
+          <span id="state-pill" class="state-pill">OFFLINE</span>
+          <p id="state-detail" class="state-detail">Connecting to bot...</p>
+        </div>
+      </section>
+
+      <section class="telemetry" aria-label="System telemetry">
+        <div class="tele-row">
+          <span class="tele-key">Hardware</span>
+          <span id="tele-port" class="tele-val mono">Searching...</span>
+        </div>
+        <div class="tele-row">
+          <span class="tele-key">Model</span>
+          <span id="tele-model" class="tele-val mono">—</span>
+        </div>
+        <div class="tele-row">
+          <span class="tele-key">Voice</span>
+          <span id="tele-voice" class="tele-val mono">—</span>
+        </div>
+      </section>
+
+      <section class="host-box">
+        <button id="toggle-host-btn" class="host-toggle" type="button">
+          <span class="tele-key">Server</span>
+          <span id="current-host-label" class="mono host-value">local</span>
+        </button>
+        <form id="host-form" class="host-form hidden">
+          <input
+            id="host-input"
+            type="url"
+            placeholder="http://raspberrypi.local:8000"
+            autocomplete="off"
+          />
+          <div class="host-actions">
+            <button type="submit" class="btn btn-primary btn-sm">Connect</button>
+            <button type="button" id="host-reset-btn" class="btn btn-ghost btn-sm">Local</button>
+          </div>
+        </form>
+      </section>
+
+      <div class="sidebar-footer">
+        <button id="new-chat-btn" class="btn btn-secondary full-width" type="button">
+          New Chat Context
+        </button>
+        <div class="export-row">
+          <button id="export-json-btn" class="btn btn-ghost btn-sm" type="button">Export JSON</button>
+          <button id="export-csv-btn" class="btn btn-ghost btn-sm" type="button">Export CSV</button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="workspace">
+      <header class="toolbar">
+        <div class="search-wrap">
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="7"></circle>
+            <path d="M21 21l-4.35-4.35"></path>
+          </svg>
+          <input
+            id="search-input"
+            type="search"
+            placeholder="Search transcripts, tags, or notes..."
+            autocomplete="off"
+          />
+        </div>
+        <div class="filter-group" role="tablist" aria-label="Filter turns">
+          <button class="filter-pill is-active" data-filter="all" type="button">All</button>
+          <button class="filter-pill" data-filter="starred" type="button">Starred</button>
+          <button class="filter-pill" data-filter="voice" type="button">Voice</button>
+          <button class="filter-pill" data-filter="desktop" type="button">Text</button>
+        </div>
+        <span id="turn-count" class="turn-count mono">0</span>
+      </header>
+
+      <section id="feed" class="feed" aria-label="Conversation history"></section>
+
+      <form id="composer" class="composer">
+        <input
+          id="prompt-input"
+          type="text"
+          placeholder="Ask PIPPO anything..."
+          maxlength="2000"
+          autocomplete="off"
+          required
+        />
+        <label class="speak-toggle" title="Speak answer aloud and show subtitles on OLED">
+          <input id="speak-checkbox" type="checkbox" checked />
+          <span>Speak</span>
+        </label>
+        <button id="send-btn" class="btn btn-primary" type="submit">Send</button>
+      </form>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/app.js?v=2"></script>
+</body>
+</html>

@@ -66,11 +66,26 @@ An expressive desktop AI voice assistant powered by an **Arduino Uno**, a **`0.9
 
 ## Usage
 
+### Launch Desktop App (Recommended)
+```powershell
+python launch_app.py
+```
+Automatically starts [server.py](server.py) (if not already running locally) and opens the minimal **PIPPO** dashboard in a standalone desktop window. To connect to a Raspberry Pi 3 on your network later:
+```powershell
+python launch_app.py --url http://raspberrypi.local:8000
+```
+
+### One-Tap Auto-Wake Daemon (Hands-Free Button Start)
+```powershell
+python pippo_daemon.py --install-startup
+```
+Installs a silent `pythonw.exe` background launcher in Windows Startup (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\PippoWakeDaemon.vbs`) so no manual terminal is needed. While idle, PIPPO sleeps (`z Z`). One tap on `D2` makes PIPPO peek with one eye, launches [launch_app.py](launch_app.py), keeps PIPPO sleeping during boot (or grumpily disturbed if pressed again), and wakes PIPPO once the Desktop App opens. After 4 minutes of inactivity (`IDLE_TIMEOUT_SECONDS=240`), PIPPO automatically goes back to sleep. Remove the startup script anytime with `python pippo_daemon.py --remove-startup`.
+
 ### Run Full Server + Arduino Bridge
 ```powershell
 python server.py
 ```
-Starts both the Arduino hardware bridge and the FastAPI server on `http://localhost:8000` (interactive API docs at `/docs`, live WebSocket at `/ws/live`). Set `RUN_BRIDGE=0` to run the API server without serial hardware.
+Starts both the Arduino hardware bridge and the FastAPI server on `http://localhost:8000` (UI at `/`, API docs at `/docs`, live WebSocket at `/ws/live`). Set `RUN_BRIDGE=0` to run the API server without serial hardware.
 
 ### Run Standalone Bridge CLI
 ```powershell
@@ -100,11 +115,17 @@ python bridge.py --fresh          # Start without loading prior turns into RAM
 voice-assistant/
 ├── arduino_voice_bot/
 │   └── arduino_voice_bot.ino   # Uno firmware (Emo eyes, D2 cooldown, 0x3C OLED)
+├── static/
+│   ├── index.html              # Minimal Emo Companion Dashboard UI
+│   ├── styles.css              # Dark OLED theme & CSS Emo eye animations
+│   └── app.js                  # Live WebSocket client, search, tags/notes & export
 ├── tests/
 │   ├── test_milestone1.py      # SQLite CRUD & controller unit tests
-│   └── test_milestone2.py      # Memory recall, REST API & WebSocket tests
+│   ├── test_milestone2.py      # Memory recall, REST API & WebSocket tests
+│   └── test_milestone3.py      # Static dashboard serving & launcher tests
 ├── bridge.py                   # Serial bridge, STT, LLM fallback, TTS & word sync
 ├── db.py                       # SQLite persistence & cross-session memory queries
+├── launch_app.py               # Standalone Desktop App window launcher
 ├── server.py                   # FastAPI + WebSocket backend
 ├── requirements.txt            # Python dependencies
 ├── .env.example                # Environment variable template

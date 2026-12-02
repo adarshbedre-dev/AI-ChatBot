@@ -2,6 +2,7 @@ import asyncio
 from contextlib import asynccontextmanager
 import os
 from pathlib import Path
+import signal
 import threading
 from typing import Any
 
@@ -30,6 +31,14 @@ class TurnPatchRequest(BaseModel):
     starred: bool | None = None
     tags: str | None = None
     note: str | None = None
+
+
+class SettingsPatchRequest(BaseModel):
+    bot_name: str | None = Field(default=None, max_length=40)
+    bot_full_name: str | None = Field(default=None, max_length=160)
+    user_title: str | None = Field(default=None, max_length=40)
+    creator_name: str | None = Field(default=None, max_length=80)
+    bot_personality: str | None = Field(default=None, max_length=240)
 
 
 def create_app(
@@ -75,18 +84,32 @@ def create_app(
         except RuntimeError:
             pass
 
+    def _on_idle_shutdown() -> None:
+        state["stop_event"].set()
+        if should_start_bridge:
+            try:
+                signal.raise_signal(signal.SIGINT)
+            except Exception:
+                pass
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         db.init_db(resolved_db)
         state["loop"] = asyncio.get_running_loop()
 
         if state["controller"] is None:
+            wait_ui = should_start_bridge and (
+                os.getenv("PIPPO_WAIT_FOR_UI", "1").strip() != "0"
+            )
             state["controller"] = bridge.VoiceAssistantController(
                 db_path=resolved_db,
                 on_event=broadcast_event,
+                on_idle_timeout=_on_idle_shutdown,
+                wait_for_ui_wake=wait_ui,
             )
         else:
             state["controller"].on_event = broadcast_event
+            state["controller"].on_idle_timeout = _on_idle_shutdown
 
         if should_start_bridge and state["controller"] is not None:
             worker = threading.Thread(
@@ -137,6 +160,26 @@ def create_app(
     @app.get("/api/status")
     def get_status() -> dict[str, Any]:
         return _require_controller().get_status()
+
+    @app.get("/api/settings")
+    def get_settings() -> dict[str, str]:
+        return _require_controller().get_settings()
+
+    @app.patch("/api/settings")
+    async def patch_settings(req: SettingsPatchRequest) -> dict[str, Any]:
+        ctrl = _require_controller()
+        try:
+            updated = await asyncio.to_thread(
+                ctrl.update_identity,
+                bot_name=req.bot_name,
+                bot_full_name=req.bot_full_name,
+                user_title=req.user_title,
+                creator_name=req.creator_name,
+                bot_personality=req.bot_personality,
+            )
+            return {"settings": updated}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/turns")
     def list_turns(
@@ -229,6 +272,12 @@ def create_app(
             },
         )
 
+    @app.post("/api/ui_ready")
+    async def ui_ready() -> dict[str, Any]:
+        ctrl = _require_controller()
+        await asyncio.to_thread(ctrl.notify_ui_ready)
+        return {"ok": True, "status": ctrl.status}
+
     @app.websocket("/ws/live")
     async def ws_live(websocket: WebSocket) -> None:
         await websocket.accept()
@@ -237,6 +286,7 @@ def create_app(
 
         ctrl = state["controller"]
         if ctrl is not None:
+            await asyncio.to_thread(ctrl.notify_ui_ready)
             await websocket.send_json({"type": "status", **ctrl.get_status()})
 
         async def _sender() -> None:

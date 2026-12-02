@@ -64,6 +64,12 @@ def init_db(db_path: Path | str = DEFAULT_DB_PATH) -> Path:
                 note TEXT NOT NULL DEFAULT ''
             );
 
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_turns_created_at ON turns(created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_turns_starred ON turns(starred);
             """
@@ -346,3 +352,42 @@ def search_relevant_turns(
 
     scored.sort(key=lambda tup: (tup[0], tup[1], tup[2]), reverse=True)
     return [tup[3] for tup in scored[:limit]]
+
+
+def get_setting(
+    key: str,
+    default: str | None = None,
+    db_path: Path | str = DEFAULT_DB_PATH,
+) -> str | None:
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        return str(row["value"]) if row is not None else default
+
+
+def set_setting(
+    key: str,
+    value: str,
+    db_path: Path | str = DEFAULT_DB_PATH,
+) -> str:
+    init_db(db_path)
+    clean_val = value.strip()
+    with _connect(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO settings (key, value, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                updated_at = excluded.updated_at
+            """,
+            (key, clean_val, _utc_now()),
+        )
+    return clean_val
+
+
+def get_all_settings(db_path: Path | str = DEFAULT_DB_PATH) -> dict[str, str]:
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        rows = conn.execute("SELECT key, value FROM settings").fetchall()
+        return {str(row["key"]): str(row["value"]) for row in rows}

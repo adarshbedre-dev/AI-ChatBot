@@ -11,6 +11,10 @@
 Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
 
 enum BotState : uint8_t {
+  STATE_SLEEP,
+  STATE_PEEK,
+  STATE_WAKING_SLEEP,
+  STATE_DISTURBED,
   STATE_READY,
   STATE_LISTENING,
   STATE_THINKING,
@@ -18,7 +22,7 @@ enum BotState : uint8_t {
   STATE_ERROR
 };
 
-BotState currentState = STATE_READY;
+BotState currentState = STATE_SLEEP;
 bool lastBtnState = HIGH;
 
 char serialBuf[120];
@@ -121,7 +125,35 @@ void drawEmoFrame() {
   int16_t lh = eh;
   int16_t rh = eh;
 
-  if (currentState == STATE_READY && curSlide == 0) {
+  if ((currentState == STATE_SLEEP || currentState == STATE_WAKING_SLEEP) && curSlide < 30) {
+    if (animPhase == 5) {
+      // Smoothly closing eyes as PIPPO falls asleep
+      lh = 14;
+      rh = 14;
+      er = 5;
+      dy = 2;
+    } else {
+      lh = 5;
+      rh = 5;
+      er = 2;
+      dy = (animPhase % 2 == 0) ? 3 : 5;
+    }
+  } else if (currentState == STATE_PEEK && curSlide < 30) {
+    // First tap: left eye stays shut, right eye peeks open!
+    lh = 5;
+    rh = (animPhase == 0) ? 24 : 14;
+    dy = 1;
+  } else if (currentState == STATE_DISTURBED && curSlide < 30) {
+    // Annoyed sleepy wiggle when button is pressed while desktop is still loading
+    lh = 14;
+    rh = 14;
+    er = 4;
+    dy = 2;
+    if (animPhase == 0) dx = -3;
+    else if (animPhase == 1) dx = 3;
+    else if (animPhase == 2) dx = -2;
+    else dx = 0;
+  } else if (currentState == STATE_READY && curSlide == 0) {
     if (animPhase == 1) {
       lh = 10;
       rh = 10;
@@ -132,6 +164,10 @@ void drawEmoFrame() {
       dx = -5;
     } else if (animPhase == 4) {
       dx = 5;
+    } else if (animPhase == 5) {
+      // Smoothly opening eyes when waking up
+      lh = 16;
+      rh = 16;
     }
   } else if (currentState == STATE_THINKING && curSlide < 30) {
     dy = -3;
@@ -151,7 +187,30 @@ void drawEmoFrame() {
   display.fillRoundRect(rx + dx, ry, ew, rh, er, SSD1306_WHITE);
 
   // Cute eye expression overlays when centered
-  if (currentState == STATE_THINKING && curSlide < 30) {
+  if ((currentState == STATE_SLEEP || currentState == STATE_WAKING_SLEEP) &&
+      curSlide < 30 && animPhase != 5) {
+    // Soft sleeping mouth + floating Zzz animation
+    display.fillRoundRect(61, 47 + (dy / 2), 6, 2, 1, SSD1306_WHITE);
+    display.setTextColor(SSD1306_WHITE);
+    display.setTextSize(1);
+    display.setTextWrap(false);
+    if (animPhase == 0 || animPhase == 1) {
+      display.setCursor(105, 16);
+      display.print('z');
+    }
+    if (animPhase == 1 || animPhase == 2) {
+      display.setCursor(113, 6);
+      display.print('Z');
+    }
+  } else if (currentState == STATE_PEEK && curSlide < 30) {
+    // Cute tiny surprised mouth while peeking one eye
+    display.fillCircle(64, 49, 2, SSD1306_WHITE);
+  } else if (currentState == STATE_DISTURBED && curSlide < 30) {
+    // Grumpy > < brow cutouts + annoyed mouth
+    display.fillTriangle(lx + dx, ly, lx + dx + ew, ly, lx + dx + ew, ly + 8, SSD1306_BLACK);
+    display.fillTriangle(rx + dx, ry, rx + dx + ew, ry, rx + dx, ry + 8, SSD1306_BLACK);
+    display.fillRoundRect(58 + dx, 48, 12, 2, 1, SSD1306_WHITE);
+  } else if (currentState == STATE_THINKING && curSlide < 30) {
     // Subtle angled thinking brow on the squinted eye
     if (animPhase % 2 == 0) {
       display.fillTriangle(lx + dx, ly, lx + dx + ew, ly, lx + dx, ly + 6, SSD1306_BLACK);
@@ -210,6 +269,7 @@ void drawEmoFrame() {
 }
 
 void transitionTo(BotState nextState, const char* msg) {
+  BotState prevState = currentState;
   bool stateChanged = (nextState != currentState);
   currentState = nextState;
 
@@ -227,11 +287,24 @@ void transitionTo(BotState nextState, const char* msg) {
     mouthOpen = !mouthOpen;
     needsRedraw = true;
   } else if (stateChanged) {
+    lastAnimMs = millis();
+    if (nextState == STATE_READY &&
+        (prevState == STATE_SLEEP || prevState == STATE_WAKING_SLEEP ||
+         prevState == STATE_PEEK || prevState == STATE_DISTURBED)) {
+      animPhase = 5; // Half-open wake frame
+      nextBlinkMs = lastAnimMs + 2400;
+    } else if (nextState == STATE_SLEEP) {
+      animPhase = 5; // Half-closed falling-asleep frame
+    } else {
+      animPhase = 0;
+      if (nextState == STATE_READY) {
+        nextBlinkMs = lastAnimMs + 2400;
+      }
+    }
+    needsRedraw = true;
+  } else if (nextState == STATE_DISTURBED) {
     animPhase = 0;
     lastAnimMs = millis();
-    if (nextState == STATE_READY) {
-      nextBlinkMs = lastAnimMs + 2400;
-    }
     needsRedraw = true;
   }
 }
@@ -252,14 +325,16 @@ void handleSerialCommand(char* line) {
 
   if (strcmp(status, "READY") == 0) {
     transitionTo(STATE_READY, "");
+  } else if (strcmp(status, "BOOTING") == 0) {
+    transitionTo(STATE_WAKING_SLEEP, "");
   } else if (strcmp(status, "THINKING") == 0) {
     transitionTo(STATE_THINKING, "");
   } else if (strcmp(status, "SPEAKING") == 0) {
     transitionTo(STATE_SPEAKING, msg);
   } else if (strcmp(status, "ERROR") == 0) {
     transitionTo(STATE_ERROR, msg);
-  } else if (strcmp(status, "OFFLINE") == 0) {
-    transitionTo(STATE_READY, "");
+  } else if (strcmp(status, "SLEEP") == 0 || strcmp(status, "OFFLINE") == 0) {
+    transitionTo(STATE_SLEEP, "");
   }
 }
 
@@ -286,8 +361,41 @@ void updateAnimations(unsigned long now) {
   }
 
   // State-specific idle/active animations
-  if (currentState == STATE_READY) {
-    if (animPhase == 0) {
+  if (currentState == STATE_SLEEP || currentState == STATE_WAKING_SLEEP) {
+    if (animPhase == 5 && (now - lastAnimMs >= 90)) {
+      animPhase = 0;
+      lastAnimMs = now;
+      needsRedraw = true;
+    } else if (animPhase != 5 && (now - lastAnimMs >= 650)) {
+      animPhase = (animPhase + 1) % 4;
+      lastAnimMs = now;
+      needsRedraw = true;
+    }
+  } else if (currentState == STATE_PEEK) {
+    if (animPhase == 0 && (now - lastAnimMs >= 520)) {
+      animPhase = 1;
+      lastAnimMs = now;
+      needsRedraw = true;
+    } else if (animPhase == 1 && (now - lastAnimMs >= 140)) {
+      transitionTo(STATE_WAKING_SLEEP, "");
+    }
+  } else if (currentState == STATE_DISTURBED) {
+    if (now - lastAnimMs >= 160) {
+      if (animPhase < 3) {
+        animPhase++;
+        lastAnimMs = now;
+        needsRedraw = true;
+      } else {
+        transitionTo(STATE_WAKING_SLEEP, "");
+      }
+    }
+  } else if (currentState == STATE_READY) {
+    if (animPhase == 5 && (now - lastAnimMs >= 90)) {
+      animPhase = 0;
+      nextBlinkMs = now + 2400;
+      lastAnimMs = now;
+      needsRedraw = true;
+    } else if (animPhase == 0) {
       if (now >= nextBlinkMs) {
         animPhase = 1;
         lastAnimMs = now;
@@ -333,7 +441,7 @@ void updateAnimations(unsigned long now) {
 
 void setup() {
   Serial.begin(115200);
-  pinMode(BTN_PIN, INPUT); // Using external 10k pull-up resistor + 100uF cap to GND
+  pinMode(BTN_PIN, INPUT_PULLUP); // External 10k pull-up + internal pull-up + 100uF cap to GND
 
   if (!display.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR)) {
     while (true); // Halt if OLED not detected
@@ -358,16 +466,28 @@ void loop() {
   // Only allow press if cooldown after last release has finished
   if (lastBtnState == HIGH && currentBtn == LOW &&
       (now - lastReleaseTime > releaseCooldown)) {
-    Serial.println(F("BTN_DOWN"));
     lastBtnState = LOW;
     lastPressTime = now;
-    transitionTo(STATE_LISTENING, "");
+    if (currentState == STATE_SLEEP) {
+      Serial.println(F("WAKE"));
+      transitionTo(STATE_PEEK, "");
+    } else if (currentState == STATE_PEEK ||
+               currentState == STATE_WAKING_SLEEP ||
+               currentState == STATE_DISTURBED) {
+      // Button pressed while desktop is still loading: disturbed from sleep, not waking
+      transitionTo(STATE_DISTURBED, "");
+    } else {
+      Serial.println(F("BTN_DOWN"));
+      transitionTo(STATE_LISTENING, "");
+    }
   } else if (lastBtnState == LOW && currentBtn == HIGH &&
              (now - lastPressTime > pressDebounce)) {
-    Serial.println(F("BTN_UP"));
     lastBtnState = HIGH;
     lastReleaseTime = now;
-    transitionTo(STATE_THINKING, "");
+    if (currentState == STATE_LISTENING) {
+      Serial.println(F("BTN_UP"));
+      transitionTo(STATE_THINKING, "");
+    }
   }
 
   // Listen for Status Updates from Laptop (prioritized over idle animation)
