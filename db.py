@@ -335,6 +335,7 @@ def search_relevant_turns(
     *,
     limit: int = 3,
     exclude_ids: set[int] | None = None,
+    session_id: int | None = None,
     db_path: Path | str = DEFAULT_DB_PATH,
 ) -> list[dict[str, Any]]:
     tokens = [
@@ -357,9 +358,14 @@ def search_relevant_turns(
         )
         params.extend([like, like, like, like])
 
+    where_sql = f"({' OR '.join(or_clauses)})"
+    if session_id is not None:
+        where_sql = f"session_id = ? AND {where_sql}"
+        params.insert(0, session_id)
+
     with _connect(db_path) as conn:
         rows = conn.execute(
-            f"SELECT * FROM turns WHERE {' OR '.join(or_clauses)} ORDER BY starred DESC, id DESC LIMIT 40",
+            f"SELECT * FROM turns WHERE {where_sql} ORDER BY starred DESC, id DESC LIMIT 40",
             params,
         ).fetchall()
 

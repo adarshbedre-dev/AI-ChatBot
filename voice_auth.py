@@ -110,3 +110,19 @@ def is_terminate_master_command(text: str) -> bool:
                 continue
             return True
     return False
+
+
+_ENABLE_MASTER_PATTERNS = (
+    re.compile(
+        r"\b(?:turn\s+on|switch\s+on|switch\s+to|enable|activate|enter|start|open|unlock|verify|give\s+me|go\s+to|put\s+on|set)\s+(?:the\s+)?master(?:\s+(?:mode|access|session|version))?\b"
+    ),
+    re.compile(r"^\s*(?:on\s+)?(?:the\s+)?master\s+mode\s*$"),
+)
+
+
+def is_enable_master_without_code(text: str) -> bool:
+    """Return True when the user asks to turn on Master mode (used only when no secret code was given)."""
+    normalized = re.sub(r"[^a-z0-9']+", " ", (text or "").lower()).strip()
+    if not normalized or is_terminate_master_command(normalized):
+        return False
+    return any(pattern.search(normalized) for pattern in _ENABLE_MASTER_PATTERNS)

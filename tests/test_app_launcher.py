@@ -227,7 +227,8 @@ class AppLauncherIntegrationTests(unittest.TestCase):
                 status0 = client.get("/api/status").json()
                 self.assertFalse(status0["owner_verified"])
                 self.assertFalse(ctrl.gemini.owner_verified)
-                self.assertIn("has not verified as master adarsh", ctrl.gemini.system_instruction.lower())
+                self.assertIn("guest mode is active", ctrl.gemini.system_instruction.lower())
+                self.assertNotIn("you belong to master", ctrl.gemini.system_instruction.lower())
 
                 with patch("app_launcher._launch_windows_target") as mock_launch:
                     guest_resp = client.post(
@@ -284,18 +285,26 @@ class AppLauncherIntegrationTests(unittest.TestCase):
         self.assertTrue(voice_auth.is_terminate_master_command("Please exit master mode now"))
         self.assertTrue(voice_auth.is_terminate_master_command("Switch back to guest mode"))
         self.assertFalse(voice_auth.is_terminate_master_command("Don't terminate master mode"))
+        self.assertTrue(voice_auth.is_enable_master_without_code("on the master mode"))
+        self.assertTrue(voice_auth.is_enable_master_without_code("Turn on the master mode"))
+        self.assertFalse(voice_auth.is_enable_master_without_code("Terminate the master mode"))
 
         class FakeChat:
             def __init__(self):
                 self.calls = 0
+                self.prompts = []
 
             def send_message(self, prompt):
+                if isinstance(prompt, str):
+                    self.prompts.append(prompt)
                 self.calls += 1
                 if self.calls == 1:
-                    return SimpleNamespace(function_calls=[], text="At your service, Master Adarsh.")
+                    return SimpleNamespace(function_calls=[], text="No code, no master mode.")
                 if self.calls == 2:
-                    return SimpleNamespace(function_calls=[], text="Master mode terminated. Back to normal.")
+                    return SimpleNamespace(function_calls=[], text="At your service, Master Adarsh.")
                 if self.calls == 3:
+                    return SimpleNamespace(function_calls=[], text="Master mode terminated. Back to normal.")
+                if self.calls == 4:
                     return SimpleNamespace(
                         function_calls=[
                             SimpleNamespace(name="open_app", args={"app_name": "spotify"})
@@ -304,19 +313,44 @@ class AppLauncherIntegrationTests(unittest.TestCase):
                     )
                 return SimpleNamespace(function_calls=[], text="Locked in Guest mode.")
 
+        import db
+
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "term.db"
+            db.init_db(db_path)
+            old_sess = db.create_session("pc", db_path=db_path)
+            db.save_turn(
+                "Ask her out?",
+                "Ask her out directly, Master Adarsh.",
+                session_id=old_sess,
+                db_path=db_path,
+            )
+
+            fake_chat = FakeChat()
             with patch("bridge.load_api_keys", return_value=("gsk_t", "gem_t")), patch(
                 "bridge.Groq"
             ), patch("bridge.genai.Client") as mock_client_cls:
-                mock_client_cls.return_value.chats.create.return_value = FakeChat()
+                mock_client_cls.return_value.chats.create.return_value = fake_chat
                 ctrl = bridge.VoiceAssistantController(
-                    db_path=db_path, hydrate_memory=False, master_code="1234"
+                    db_path=db_path,
+                    hydrate_memory=True,
+                    isolate_guest_memory=True,
+                    master_code="1234",
                 )
+            self.assertEqual(len(ctrl.gemini.history), 0)
+            self.assertEqual(ctrl._build_memory_context("Ask her out"), "")
             app = server.create_app(db_path=db_path, controller=ctrl, start_bridge=False)
 
             with TestClient(app) as client, client.websocket_connect("/ws/live") as ws:
                 _ = ws.receive_json()  # initial status
+
+                r0 = client.post(
+                    "/api/ask",
+                    json={"prompt": "Turn on the master mode", "speak": False},
+                )
+                self.assertEqual(r0.status_code, 200)
+                self.assertFalse(ctrl.owner_verified)
+                self.assertIn("[System notice: LOCKED", fake_chat.prompts[-1])
 
                 r1 = client.post(
                     "/api/ask",
@@ -332,7 +366,11 @@ class AppLauncherIntegrationTests(unittest.TestCase):
                 self.assertEqual(r2.status_code, 200)
                 self.assertFalse(ctrl.owner_verified)
                 self.assertFalse(ctrl.gemini.owner_verified)
-                self.assertIn("has not verified as master adarsh", ctrl.gemini.system_instruction.lower())
+                self.assertIn("guest mode is active", ctrl.gemini.system_instruction.lower())
+                self.assertEqual(len(ctrl.gemini.history), 2)
+                self.assertFalse(
+                    any("At your service" in m["content"] for m in ctrl.gemini.history)
+                )
 
                 with patch("app_launcher._launch_windows_target") as mock_launch:
                     r3 = client.post(

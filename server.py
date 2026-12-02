@@ -120,6 +120,7 @@ def create_app(
                 on_event=broadcast_event,
                 on_idle_timeout=_on_idle_shutdown,
                 wait_for_ui_wake=wait_ui,
+                isolate_guest_memory=True,
             )
         else:
             state["controller"].on_event = broadcast_event

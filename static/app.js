@@ -180,8 +180,10 @@ function applyOwnerVerified(verified, creatorName = "") {
   }
   if (!wasVerified && next) {
     showToast(`${masterLabel} verified`);
+    renderFeed();
   } else if (wasVerified && !next) {
     showToast("Master mode terminated — switched to Guest");
+    renderFeed();
   }
 }
 
@@ -380,7 +382,8 @@ function renderFeed() {
     const card = createEl("article", `turn-card${turn.starred ? " is-starred" : ""}`);
 
     const userRow = createEl("div", "turn-user");
-    userRow.appendChild(createEl("span", "turn-tag-role", state.userTitle || "You"));
+    const userRoleLabel = state.ownerVerified ? (state.userTitle || "Master") : "Guest";
+    userRow.appendChild(createEl("span", "turn-tag-role", userRoleLabel));
     userRow.appendChild(createEl("span", "", turn.user_text));
     card.appendChild(userRow);
 
