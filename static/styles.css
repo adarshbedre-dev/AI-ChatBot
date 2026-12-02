@@ -130,10 +130,16 @@ body {
   grid-template-columns: 280px 1fr;
   height: 100vh;
   overflow: hidden;
+  transition: grid-template-columns 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.app-shell.is-sidebar-collapsed {
+  grid-template-columns: 0px 1fr;
 }
 
 /* ---------- Sidebar (Chats & Telemetry) ---------- */
 .sidebar {
+  min-width: 0;
   background: var(--surface);
   border-right: 1px solid var(--border);
   padding: 14px;
@@ -141,6 +147,15 @@ body {
   flex-direction: column;
   gap: 10px;
   overflow: hidden;
+  transition: padding 0.2s ease, opacity 0.18s ease, border-color 0.18s ease;
+}
+
+.app-shell.is-sidebar-collapsed .sidebar {
+  padding-left: 0;
+  padding-right: 0;
+  border-right-color: transparent;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .brand {
@@ -150,10 +165,32 @@ body {
   gap: 8px;
 }
 
-.brand-left {
+.brand-left,
+.brand-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
+}
+
+.sidebar-toggle-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 15px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.sidebar-toggle-btn:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .brand-mark {
@@ -394,11 +431,35 @@ body {
 
 /* ---------- Workspace ---------- */
 .workspace {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100vh;
   overflow: hidden;
   background: var(--bg);
+  transition: background 1.2s ease;
+}
+
+.workspace::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
+  transition: opacity 1.35s ease;
+  background:
+    radial-gradient(circle at 50% 24%, rgba(251, 191, 36, 0.22), rgba(168, 85, 247, 0.14) 48%, transparent 78%),
+    linear-gradient(135deg, rgba(251, 191, 36, 0.10), rgba(56, 189, 248, 0.06));
+}
+
+html[data-master="true"] .workspace::before {
+  opacity: 1;
+}
+
+.workspace > * {
+  position: relative;
+  z-index: 1;
 }
 
 .topbar {
@@ -460,12 +521,43 @@ body {
 .topbar-title-wrap {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
+}
+
+.topbar-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .topbar-title {
   font-size: 14px;
   font-weight: 600;
+}
+
+.auth-pill {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  transition: background 0.9s ease, border-color 0.9s ease, color 0.9s ease, box-shadow 0.9s ease;
+}
+
+.auth-pill.is-master {
+  background: linear-gradient(135deg, rgba(251, 191, 36, 0.24), rgba(245, 158, 11, 0.16));
+  border-color: rgba(251, 191, 36, 0.65);
+  color: #fde68a;
+  box-shadow: 0 0 14px rgba(251, 191, 36, 0.24);
+}
+
+html[data-theme="paper"] .auth-pill.is-master {
+  color: #92400e;
+  background: linear-gradient(135deg, rgba(251, 191, 36, 0.28), rgba(245, 158, 11, 0.16));
 }
 
 .topbar-sub {
@@ -513,52 +605,73 @@ body {
 
 /* ---------- Centered Hero Eyes Stage ---------- */
 .hero-center {
-  padding: 14px 20px 10px;
+  flex: 1 1 auto;
+  min-height: 185px;
+  padding: 18px 20px 14px;
   border-bottom: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
   gap: 10px;
-  background: radial-gradient(circle at 50% 25%, var(--accent-soft), transparent 68%);
+  background: radial-gradient(circle at 50% 42%, var(--accent-soft), transparent 68%);
+  transition: background 1.2s ease, border-color 1.2s ease;
+}
+
+html[data-master="true"] .hero-center {
+  border-bottom-color: rgba(251, 191, 36, 0.28);
 }
 
 .emo-oled {
   width: 100%;
-  max-width: 390px;
+  max-width: 560px;
   background: var(--oled-bg);
   border: 1px solid var(--border);
-  border-radius: 16px;
-  padding: 14px 16px 10px;
+  border-radius: 20px;
+  padding: 18px 22px 12px;
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35), inset 0 0 28px rgba(96, 165, 250, 0.08);
   color: #e2e8f0;
+  transition: border-color 1.2s ease, box-shadow 1.2s ease;
+}
+
+html[data-master="true"] .emo-oled {
+  border-color: rgba(251, 191, 36, 0.55);
+  box-shadow:
+    0 10px 32px rgba(0, 0, 0, 0.42),
+    0 0 28px rgba(251, 191, 36, 0.20),
+    inset 0 0 28px rgba(251, 191, 36, 0.12);
+}
+
+html[data-master="true"] .emo-oled:not([data-state="offline"]):not([data-state="error"]) .emo-eye {
+  box-shadow: 0 0 24px rgba(251, 191, 36, 0.55);
 }
 
 .emo-stage {
   position: relative;
-  height: 126px;
+  height: 184px;
   overflow: hidden;
 }
 
 .emo-face {
   position: absolute;
-  top: 34px;
+  top: 50px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 22px;
+  gap: 34px;
   transition:
     top 0.28s cubic-bezier(0.22, 1, 0.36, 1),
     gap 0.28s ease;
 }
 
 .emo-eye {
-  width: 52px;
-  height: 52px;
-  border-radius: 14px;
+  width: 80px;
+  height: 80px;
+  border-radius: 22px;
   background: var(--eye);
-  box-shadow: 0 0 22px var(--eye-glow);
+  box-shadow: 0 0 26px var(--eye-glow);
   transition:
     width 0.26s ease,
     height 0.26s ease,
@@ -570,9 +683,9 @@ body {
 .emo-mouth {
   position: absolute;
   left: 50%;
-  top: 44px;
-  width: 14px;
-  height: 12px;
+  top: 62px;
+  width: 18px;
+  height: 15px;
   opacity: 0;
   border-radius: 999px;
   background: var(--eye);
@@ -584,25 +697,25 @@ body {
 .emo-listening-panel {
   display: none;
   position: absolute;
-  top: 48px;
+  top: 76px;
   left: 0;
   right: 0;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
 }
 
 .emo-listening-bars {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  height: 24px;
+  gap: 8px;
+  height: 32px;
 }
 
 .emo-listening-bars span {
-  width: 5px;
-  height: 8px;
+  width: 6px;
+  height: 10px;
   border-radius: 999px;
   background: var(--listen);
   animation: emoWave 0.72s ease-in-out infinite;
@@ -614,7 +727,7 @@ body {
 .emo-listening-bars span:nth-child(5) { animation-delay: 0.48s; }
 
 .emo-listening-text {
-  font-size: 11px;
+  font-size: 12px;
   color: #bae6fd;
   letter-spacing: 0.04em;
 }
@@ -622,17 +735,17 @@ body {
 .emo-thinking-dots {
   display: none;
   position: absolute;
-  bottom: 8px;
+  bottom: 12px;
   left: 50%;
   transform: translateX(-50%);
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 10px;
 }
 
 .emo-thinking-dots span {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   background: var(--warn);
   animation: emoDot 0.96s ease-in-out infinite;
@@ -644,11 +757,11 @@ body {
 .emo-music-notes {
   display: none;
   position: absolute;
-  top: 8px;
-  right: 14px;
+  top: 10px;
+  right: 16px;
   gap: 6px;
   color: var(--music);
-  font-size: 16px;
+  font-size: 18px;
 }
 
 .emo-music-notes span {
@@ -662,13 +775,13 @@ body {
 .emo-subtitle {
   display: none;
   position: absolute;
-  top: 40px;
-  left: 8px;
-  right: 8px;
+  top: 52px;
+  left: 10px;
+  right: 10px;
   bottom: 0;
   margin: 0;
-  font-size: 11px;
-  line-height: 1.42;
+  font-size: 12.5px;
+  line-height: 1.45;
   color: #e2e8f0;
   white-space: pre-wrap;
   word-break: break-word;
@@ -678,7 +791,7 @@ body {
 
 /* Eye State Animations (transform-only so layout never jitters) */
 .emo-oled[data-state="ready"] .emo-face {
-  top: 36px;
+  top: 52px;
   animation: emoReadyGlance 7s ease-in-out infinite;
 }
 
@@ -687,14 +800,14 @@ body {
 }
 
 .emo-oled[data-state="listening"] .emo-face {
-  top: 6px;
-  gap: 20px;
+  top: 14px;
+  gap: 28px;
 }
 
 .emo-oled[data-state="listening"] .emo-eye {
-  width: 24px;
-  height: 22px;
-  border-radius: 6px;
+  width: 34px;
+  height: 30px;
+  border-radius: 8px;
   background: #e0f2fe;
 }
 
@@ -703,7 +816,7 @@ body {
 }
 
 .emo-oled[data-state="thinking"] .emo-face {
-  top: 24px;
+  top: 38px;
   animation: emoThinkGlance 1.3s ease-in-out infinite;
 }
 
@@ -720,19 +833,19 @@ body {
 }
 
 .emo-oled[data-state="speaking"] .emo-face {
-  top: 6px;
-  gap: 32px;
+  top: 8px;
+  gap: 42px;
 }
 
 .emo-oled[data-state="speaking"] .emo-eye {
-  width: 24px;
-  height: 20px;
-  border-radius: 6px;
+  width: 32px;
+  height: 26px;
+  border-radius: 8px;
   background: #dbeafe;
 }
 
 .emo-oled[data-state="speaking"] .emo-mouth {
-  top: 10px;
+  top: 14px;
   opacity: 1;
   transform: translateX(-50%) scale(0.85, 0.35);
 }
@@ -746,22 +859,22 @@ body {
 }
 
 .emo-oled[data-state="music"] .emo-face {
-  top: 24px;
-  gap: 28px;
+  top: 40px;
+  gap: 36px;
   animation: emoSingBounce 0.72s ease-in-out infinite;
 }
 
 .emo-oled[data-state="music"] .emo-eye {
-  width: 44px;
-  height: 24px;
+  width: 58px;
+  height: 32px;
   background: transparent;
-  border-top: 8px solid #dcfce7;
+  border-top: 10px solid #dcfce7;
   border-radius: 50% 50% 0 0;
   box-shadow: 0 -4px 14px rgba(74, 222, 128, 0.45);
 }
 
 .emo-oled[data-state="music"] .emo-mouth {
-  top: 38px;
+  top: 56px;
   opacity: 1;
   background: #86efac;
   animation: emoSingMouthScale 0.56s ease-in-out infinite;
@@ -772,11 +885,11 @@ body {
 }
 
 .emo-oled[data-state="error"] .emo-face {
-  top: 38px;
+  top: 56px;
 }
 
 .emo-oled[data-state="error"] .emo-eye {
-  height: 20px;
+  height: 28px;
   background: #fecaca;
 }
 
@@ -789,12 +902,12 @@ body {
 }
 
 .emo-oled[data-state="offline"] .emo-face {
-  top: 56px;
+  top: 86px;
 }
 
 .emo-oled[data-state="offline"] .emo-eye {
-  height: 5px;
-  border-radius: 3px;
+  height: 7px;
+  border-radius: 4px;
   background: #475569;
   box-shadow: none;
 }
@@ -977,15 +1090,20 @@ body {
 
 /* ---------- Feed & Composer ---------- */
 .feed {
-  flex: 1;
+  flex: 0 0 auto;
+  height: 174px;
+  max-height: 185px;
+  min-height: 112px;
   overflow-y: auto;
-  padding: 14px 22px;
+  padding: 10px 18px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   max-width: 840px;
   width: 100%;
   margin: 0 auto;
+  border-bottom: 1px solid var(--border);
+  scroll-behavior: smooth;
 }
 
 .empty-state {
@@ -999,10 +1117,10 @@ body {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 11px 14px;
+  padding: 9px 13px;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 6px;
 }
 
 .turn-card.is-starred {
@@ -1251,6 +1369,12 @@ body {
     grid-template-columns: 1fr;
     height: auto;
     overflow: auto;
+  }
+  .app-shell.is-sidebar-collapsed {
+    grid-template-columns: 1fr;
+  }
+  .app-shell.is-sidebar-collapsed .sidebar {
+    display: none;
   }
   .sidebar {
     border-right: none;

@@ -14,8 +14,9 @@ from pathlib import Path
 from typing import Any, Callable
 from xml.sax.saxutils import escape as xml_escape
 
-import db
 import app_launcher
+import db
+import voice_auth
 
 try:
     import edge_tts
@@ -53,6 +54,7 @@ WAV_FILE = str(BASE_DIR / "temp_input.wav")
 GROQ_MODEL = os.getenv("GROQ_MODEL", "whisper-large-v3-turbo").strip() or "whisper-large-v3-turbo"
 MEMORY_TURNS = max(0, int(os.getenv("MEMORY_TURNS", "6")))
 IDLE_TIMEOUT_SECONDS = max(0, int(os.getenv("IDLE_TIMEOUT_SECONDS", "240")))
+MASTER_CODE = os.getenv("MASTER_CODE", "1234").strip()
 GROQ_FALLBACK_MODELS = [
     m.strip()
     for m in os.getenv("GROQ_FALLBACK_MODELS", "openai/gpt-oss-20b,qwen/qwen3.8-27b").split(",")
@@ -96,6 +98,9 @@ def build_system_instruction(
     user_title: str = USER_TITLE,
     creator_name: str = CREATOR_NAME,
     bot_personality: str = BOT_PERSONALITY,
+    *,
+    owner_verified: bool = True,
+    master_lock_enabled: bool = False,
 ) -> str:
     full_part = (
         f" Your full title is {bot_full_name}; when asked your name, say {bot_name} first "
@@ -103,11 +108,28 @@ def build_system_instruction(
         if bot_full_name
         else ""
     )
+    if master_lock_enabled and not owner_verified:
+        persona_clause = (
+            f"The current speaker has NOT verified as {creator_name}. "
+            f"Speak with your normal {bot_personality} attitude (do NOT call them {user_title} or be extra polite). "
+            f"Desktop app, website, and media tools are locked until they verify as {creator_name} with the secret code."
+        )
+    elif master_lock_enabled and owner_verified:
+        persona_clause = (
+            f"The current speaker is verified as your creator {creator_name}. "
+            f"Be genuinely respectful, warm, devoted, and helpful to {creator_name} ({user_title}), "
+            "dropping any sassy disrespect toward him while keeping replies crisp without theatrical drama. "
+            "If he asks to terminate, exit, disable, or lock master mode, comply immediately and confirm concisely."
+        )
+    else:
+        persona_clause = (
+            f"You belong to {user_title} (only call the user {user_title} occasionally, not in every reply). "
+            f"Your personality is {bot_personality}."
+        )
     return (
         f"Your name is {bot_name}.{full_part} "
-        f"You belong to {user_title} (only call the user {user_title} occasionally, not in every reply). "
         f"If anyone asks who made or created you, say {creator_name}. "
-        f"Your personality is {bot_personality}. "
+        f"{persona_clause} "
         "Always give the clear, accurate answer first without hiding the meaning in drama, "
         "and avoid generic boilerplate phrases like 'As an AI' or 'How can I help you today'. "
         "When the user asks to open a desktop app (such as Spotify, Chrome, Edge, VS Code, "
@@ -667,9 +689,28 @@ class GeminiResponder:
             "creator_name": CREATOR_NAME,
             "bot_personality": BOT_PERSONALITY,
         }
-        self.system_instruction = build_system_instruction(**self.identity)
+        self.owner_verified = True
+        self.master_lock_enabled = False
+        self.system_instruction = build_system_instruction(
+            **self.identity,
+            owner_verified=self.owner_verified,
+            master_lock_enabled=self.master_lock_enabled,
+        )
         self.history: deque[dict[str, str]] = deque(maxlen=max(4, MEMORY_TURNS * 2))
         self.loaded_turn_ids: set[int] = set()
+        self.chat = self._create_chat(self.models[self.model_idx])
+
+    def set_owner_verified(
+        self, owner_verified: bool, *, master_lock_enabled: bool | None = None
+    ) -> None:
+        self.owner_verified = bool(owner_verified)
+        if master_lock_enabled is not None:
+            self.master_lock_enabled = bool(master_lock_enabled)
+        self.system_instruction = build_system_instruction(
+            **self.identity,
+            owner_verified=self.owner_verified,
+            master_lock_enabled=self.master_lock_enabled,
+        )
         self.chat = self._create_chat(self.models[self.model_idx])
 
     def update_identity(
@@ -691,7 +732,11 @@ class GeminiResponder:
             self.identity["creator_name"] = creator_name.strip()
         if bot_personality is not None and bot_personality.strip():
             self.identity["bot_personality"] = bot_personality.strip()
-        self.system_instruction = build_system_instruction(**self.identity)
+        self.system_instruction = build_system_instruction(
+            **self.identity,
+            owner_verified=self.owner_verified,
+            master_lock_enabled=self.master_lock_enabled,
+        )
         self.chat = self._create_chat(self.models[self.model_idx])
 
     def load_history(self, turns: list[dict[str, Any]]) -> None:
@@ -932,6 +977,7 @@ class VoiceAssistantController:
         on_idle_timeout: Callable[[], None] | None = None,
         wait_for_ui_wake: bool = False,
         ui_wake_timeout_seconds: float = 12.0,
+        master_code: str = MASTER_CODE,
     ):
         groq_key, gemini_key = load_api_keys()
         self.groq_client = Groq(api_key=groq_key, timeout=10.0)
@@ -943,6 +989,8 @@ class VoiceAssistantController:
         self.db_path = Path(db_path)
         db.init_db(self.db_path)
         self.session_id = db.create_session(socket.gethostname(), db_path=self.db_path)
+        self.master_code = (master_code or "").strip()
+        self.owner_verified = not bool(self.master_code)
 
         saved_settings = db.get_all_settings(db_path=self.db_path)
         self.identity = {
@@ -953,6 +1001,10 @@ class VoiceAssistantController:
             "bot_personality": saved_settings.get("bot_personality") or BOT_PERSONALITY,
         }
         self.gemini.update_identity(**self.identity)
+        self.gemini.set_owner_verified(
+            self.owner_verified,
+            master_lock_enabled=bool(self.master_code),
+        )
 
         if hydrate_memory and MEMORY_TURNS > 0:
             recent = db.get_recent_turns(limit=MEMORY_TURNS, db_path=self.db_path)
@@ -1036,11 +1088,24 @@ class VoiceAssistantController:
             lines.append(f"- User asked: {item['user_text']} | Reply: {item['ai_reply']}")
         return "\n".join(lines)
 
-    def reset_memory(self) -> None:
+    def reset_memory(self) -> int:
         self.touch_activity()
         with self._io_lock:
+            self.owner_verified = not bool(self.master_code)
             self.gemini.reset_history()
-        self._emit("memory_reset")
+            self.gemini.set_owner_verified(
+                self.owner_verified,
+                master_lock_enabled=bool(self.master_code),
+            )
+            self.session_id = db.create_session(
+                socket.gethostname(), arduino_port=self.port, db_path=self.db_path
+            )
+        self._emit(
+            "memory_reset",
+            session_id=self.session_id,
+            owner_verified=self.owner_verified,
+        )
+        return self.session_id
 
     def _emit(self, event_type: str, **payload: Any) -> None:
         if self.on_event is None:
@@ -1059,7 +1124,9 @@ class VoiceAssistantController:
             status=status,
             detail=detail,
             port=self.port,
+            session_id=self.session_id,
             llm_model=self.gemini.last_model_used,
+            owner_verified=self.owner_verified,
             bot_name=self.identity["bot_name"],
             bot_full_name=self.identity["bot_full_name"],
             user_title=self.identity["user_title"],
@@ -1076,6 +1143,7 @@ class VoiceAssistantController:
             "llm_model": self.gemini.last_model_used,
             "tts_engine": TTS_ENGINE,
             "tts_voice": TTS_VOICE if TTS_ENGINE == "edge" else PYTTSX3_VOICE,
+            "owner_verified": self.owner_verified,
             "bot_name": self.identity["bot_name"],
             "bot_full_name": self.identity["bot_full_name"],
             "user_title": self.identity["user_title"],
@@ -1086,6 +1154,22 @@ class VoiceAssistantController:
         }
 
     def _execute_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if self.master_code and not self.owner_verified:
+            res = {
+                "ok": False,
+                "locked": True,
+                "oled_text": "Locked",
+                "summary": "Action locked until Master Adarsh verifies the secret code.",
+            }
+            self._emit(
+                "action",
+                tool=name,
+                ok=False,
+                summary=res["summary"],
+                oled_text=res["oled_text"],
+            )
+            return res
+
         res = app_launcher.dispatch_app_tool(name, args)
         self._emit(
             "action",
@@ -1096,13 +1180,25 @@ class VoiceAssistantController:
         )
         return res
 
-    def _finish_turn_oled(self, fallback_ready_detail: str = "Hold button to speak") -> None:
-        actions = getattr(self.gemini, "last_actions", None) or []
+    def _finish_turn_oled(
+        self,
+        fallback_ready_detail: str = "Hold button to speak",
+        *,
+        just_unlocked: bool = False,
+        just_terminated: bool = False,
+    ) -> None:
+        actions = getattr(self.gemini, "last_actions", None)
         action_oled = ""
-        for _name, res in reversed(actions):
-            if isinstance(res, dict) and res.get("ok") and res.get("oled_text"):
-                action_oled = str(res["oled_text"])
-                break
+        if isinstance(actions, (list, tuple)):
+            for _name, res in reversed(actions):
+                if isinstance(res, dict) and res.get("ok") and res.get("oled_text"):
+                    action_oled = str(res["oled_text"])
+                    break
+        if not action_oled and just_unlocked:
+            creator = (self.identity.get("creator_name") or "Adarsh").strip()
+            action_oled = creator if creator.lower().startswith("master ") else f"Master {creator}"
+        elif not action_oled and just_terminated:
+            action_oled = "Guest Mode"
         if self.ser is not None and self.ser.is_open:
             if action_oled:
                 self._safe_send_oled("ACTION", action_oled)
@@ -1157,6 +1253,54 @@ class VoiceAssistantController:
             raise ValueError("Could not hear speech in recording.")
         return self.ask_text(transcript, speak=speak, source="voice")
 
+    def _prepare_user_prompt(self, raw_text: str) -> tuple[str, str, bool, bool]:
+        """Handle secret-code unlock or Master mode termination and mask secret digits."""
+        clean = raw_text.strip()
+        if not self.master_code:
+            return clean, clean, False, False
+
+        matched, masked = voice_auth.check_and_mask_master_code(clean, self.master_code)
+        if not matched and self.owner_verified and voice_auth.is_terminate_master_command(clean):
+            self.owner_verified = False
+            self.gemini.set_owner_verified(False, master_lock_enabled=True)
+            self._emit(
+                "owner_verified",
+                owner_verified=False,
+                reason="terminated",
+                creator_name=self.identity["creator_name"],
+            )
+            creator = self.identity.get("creator_name") or "Adarsh"
+            llm_prompt = (
+                f"[System notice: {creator} just terminated Master mode. You are now back in Guest mode "
+                "with desktop/web/media tools locked and your normal witty/savage personality restored. "
+                f"Confirm concisely that Master mode is terminated.]\n{clean}"
+            )
+            return clean, llm_prompt, False, True
+
+        if not matched:
+            return clean, clean, False, False
+
+        just_unlocked = not self.owner_verified
+        if just_unlocked:
+            self.owner_verified = True
+            self.gemini.set_owner_verified(True, master_lock_enabled=True)
+            self._emit(
+                "owner_verified",
+                owner_verified=True,
+                creator_name=self.identity["creator_name"],
+            )
+
+        display_prompt = masked or "[verified]"
+        if just_unlocked:
+            creator = self.identity.get("creator_name") or "Adarsh"
+            llm_prompt = (
+                f"[System notice: The speaker just provided the valid secret code and is confirmed as {creator}. "
+                f"Greet and answer respectfully with warm loyalty.]\n{display_prompt}"
+            )
+        else:
+            llm_prompt = display_prompt
+        return display_prompt, llm_prompt, just_unlocked, False
+
     def ask_text(
         self, prompt: str, *, speak: bool = True, source: str = "desktop"
     ) -> dict[str, Any]:
@@ -1167,20 +1311,23 @@ class VoiceAssistantController:
         with self._io_lock:
             self.touch_activity()
             ready_detail = "Hold button to speak"
+            just_unlocked = False
+            just_terminated = False
             try:
                 t0 = time.perf_counter()
-                self._set_status("THINKING", clean_prompt)
-                self._safe_send_oled("THINKING", clean_prompt)
+                display_prompt, llm_prompt, just_unlocked, just_terminated = self._prepare_user_prompt(clean_prompt)
+                self._set_status("THINKING", display_prompt)
+                self._safe_send_oled("THINKING", display_prompt)
 
-                memory_ctx = self._build_memory_context(clean_prompt)
-                reply = self.gemini.ask(clean_prompt, memory_context=memory_ctx)
+                memory_ctx = self._build_memory_context(display_prompt)
+                reply = self.gemini.ask(llm_prompt, memory_context=memory_ctx)
                 if not reply:
                     ready_detail = "No reply from AI"
                     raise RuntimeError("AI returned an empty reply.")
 
                 latency_ms = int((time.perf_counter() - t0) * 1000)
                 turn = db.save_turn(
-                    clean_prompt,
+                    display_prompt,
                     reply,
                     session_id=self.session_id,
                     source=source,
@@ -1216,12 +1363,18 @@ class VoiceAssistantController:
                         pass
                 return turn
             finally:
-                self._finish_turn_oled(fallback_ready_detail=ready_detail)
+                self._finish_turn_oled(
+                    fallback_ready_detail=ready_detail,
+                    just_unlocked=just_unlocked,
+                    just_terminated=just_terminated,
+                )
 
     def _handle_voice_turn(self) -> None:
         assert self.ser is not None
         self.touch_activity()
         ready_detail = "Hold button to speak"
+        just_unlocked = False
+        just_terminated = False
 
         try:
             t0 = time.perf_counter()
@@ -1237,16 +1390,19 @@ class VoiceAssistantController:
             print("[STT] Transcribing...", flush=True)
             self._set_status("THINKING", "Transcribing voice...")
             user_text = transcribe_audio(self.groq_client, WAV_FILE)
-            print(f"You: {user_text}", flush=True)
             if not user_text:
+                print("You: ", flush=True)
                 ready_detail = "Didn't catch that"
                 return
 
-            self._safe_send_oled("THINKING", user_text)
-            self._set_status("THINKING", user_text)
+            display_prompt, llm_prompt, just_unlocked, just_terminated = self._prepare_user_prompt(user_text)
+            print(f"You: {display_prompt}", flush=True)
+
+            self._safe_send_oled("THINKING", display_prompt)
+            self._set_status("THINKING", display_prompt)
             print("[LLM] Waiting for Gemini...", flush=True)
-            memory_ctx = self._build_memory_context(user_text)
-            reply = self.gemini.ask(user_text, memory_context=memory_ctx)
+            memory_ctx = self._build_memory_context(display_prompt)
+            reply = self.gemini.ask(llm_prompt, memory_context=memory_ctx)
             if not reply:
                 ready_detail = "No reply from AI"
                 return
@@ -1254,7 +1410,7 @@ class VoiceAssistantController:
 
             latency_ms = int((time.perf_counter() - t0) * 1000)
             turn = db.save_turn(
-                user_text,
+                display_prompt,
                 reply,
                 session_id=self.session_id,
                 source="voice",
@@ -1272,7 +1428,11 @@ class VoiceAssistantController:
             self.ser.reset_input_buffer()
             print("[READY] Hold button on D2 to speak...", flush=True)
         finally:
-            self._finish_turn_oled(fallback_ready_detail=ready_detail)
+            self._finish_turn_oled(
+                fallback_ready_detail=ready_detail,
+                just_unlocked=just_unlocked,
+                just_terminated=just_terminated,
+            )
 
     def _is_idle_expired(self) -> bool:
         return (
@@ -1388,7 +1548,12 @@ class VoiceAssistantController:
                     pass
                 self._close_serial()
             if timed_out:
-                self._emit("sleep", reason="idle_timeout")
+                self.owner_verified = not bool(self.master_code)
+                self.gemini.set_owner_verified(
+                    self.owner_verified,
+                    master_lock_enabled=bool(self.master_code),
+                )
+                self._emit("sleep", reason="idle_timeout", owner_verified=self.owner_verified)
             self._set_status("OFFLINE", "Sleeping" if timed_out else "Bridge stopped")
             if timed_out and self.on_idle_timeout is not None:
                 self.on_idle_timeout()

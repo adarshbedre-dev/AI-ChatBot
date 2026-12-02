@@ -91,7 +91,9 @@ class AppLauncherIntegrationTests(unittest.TestCase):
                 "bridge.Groq"
             ), patch("bridge.genai.Client") as mock_client_cls:
                 mock_client_cls.return_value.chats.create.return_value = FakeChat()
-                ctrl = bridge.VoiceAssistantController(db_path=db_path, hydrate_memory=False)
+                ctrl = bridge.VoiceAssistantController(
+                    db_path=db_path, hydrate_memory=False, master_code=""
+                )
 
             fake_ser = FakeSerial()
             ctrl.ser = fake_ser
@@ -151,6 +153,220 @@ class AppLauncherIntegrationTests(unittest.TestCase):
                 sess_resp = client.get("/api/sessions")
                 self.assertEqual(sess_resp.status_code, 200)
                 self.assertEqual(len(sess_resp.json()["items"]), 1)
+                first_sess_id = sess_resp.json()["items"][0]["id"]
+
+                reset_resp = client.post("/api/chat/reset")
+                self.assertEqual(reset_resp.status_code, 200)
+                new_sess_id = reset_resp.json()["session_id"]
+                self.assertNotEqual(new_sess_id, first_sess_id)
+
+                empty_turns = client.get(f"/api/turns?session_id={new_sess_id}")
+                self.assertEqual(empty_turns.status_code, 200)
+                self.assertEqual(empty_turns.json()["total"], 0)
+
+    def test_guest_locked_until_master_code_then_unlocks_and_masks(self):
+        import bridge
+        import server
+        import voice_auth
+
+        matched_num, masked_num = voice_auth.check_and_mask_master_code(
+            "I am the master and the code is 1234", "1234"
+        )
+        self.assertTrue(matched_num)
+        self.assertNotIn("1234", masked_num)
+        self.assertIn("[verified]", masked_num)
+
+        matched_words, masked_words = voice_auth.check_and_mask_master_code(
+            "Hey Pippo code is one two three four open Spotify", "1234"
+        )
+        self.assertTrue(matched_words)
+        self.assertNotIn("one two three four", masked_words.lower())
+        self.assertIn("[verified]", masked_words)
+
+        class FakeChat:
+            def __init__(self):
+                self.calls = 0
+
+            def send_message(self, prompt):
+                self.calls += 1
+                if self.calls in (1, 3):
+                    return SimpleNamespace(
+                        function_calls=[
+                            SimpleNamespace(name="open_app", args={"app_name": "spotify"})
+                        ],
+                        text="",
+                    )
+                if self.calls == 2:
+                    return SimpleNamespace(
+                        function_calls=[],
+                        text="Nope, locked until you verify.",
+                    )
+                return SimpleNamespace(
+                    function_calls=[],
+                    text="At your service, Master Adarsh. Opening Spotify.",
+                )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "auth.db"
+            with patch("bridge.load_api_keys", return_value=("gsk_t", "gem_t")), patch(
+                "bridge.Groq"
+            ), patch("bridge.genai.Client") as mock_client_cls:
+                mock_client_cls.return_value.chats.create.return_value = FakeChat()
+                ctrl = bridge.VoiceAssistantController(
+                    db_path=db_path,
+                    hydrate_memory=False,
+                    master_code="1234",
+                )
+            app = server.create_app(db_path=db_path, controller=ctrl, start_bridge=False)
+
+            with TestClient(app) as client, client.websocket_connect("/ws/live") as ws:
+                first_ws = ws.receive_json()
+                self.assertEqual(first_ws["type"], "status")
+                self.assertFalse(first_ws["owner_verified"])
+
+                status0 = client.get("/api/status").json()
+                self.assertFalse(status0["owner_verified"])
+                self.assertFalse(ctrl.gemini.owner_verified)
+                self.assertIn("has not verified as master adarsh", ctrl.gemini.system_instruction.lower())
+
+                with patch("app_launcher._launch_windows_target") as mock_launch:
+                    guest_resp = client.post(
+                        "/api/ask", json={"prompt": "Open Spotify", "speak": False}
+                    )
+                self.assertEqual(guest_resp.status_code, 200)
+                self.assertEqual(mock_launch.call_count, 0)
+                self.assertFalse(ctrl.owner_verified)
+
+                with patch("app_launcher._launch_windows_target") as mock_launch:
+                    master_resp = client.post(
+                        "/api/ask",
+                        json={
+                            "prompt": "I am the master and the code is 1234, open Spotify",
+                            "speak": False,
+                        },
+                    )
+                self.assertEqual(master_resp.status_code, 200)
+                self.assertEqual(mock_launch.call_count, 1)
+                self.assertTrue(ctrl.owner_verified)
+                self.assertTrue(ctrl.gemini.owner_verified)
+                self.assertIn("genuinely respectful", ctrl.gemini.system_instruction.lower())
+
+                saved_turn = master_resp.json()["turn"]
+                self.assertNotIn("1234", saved_turn["user_text"])
+                self.assertIn("[verified]", saved_turn["user_text"])
+
+                status1 = client.get("/api/status").json()
+                self.assertTrue(status1["owner_verified"])
+
+                ws_events = []
+                for _ in range(12):
+                    evt = ws.receive_json()
+                    ws_events.append(evt)
+                    if evt.get("type") == "status" and evt.get("status") == "READY" and evt.get("owner_verified"):
+                        break
+                self.assertTrue(
+                    any(e.get("type") == "owner_verified" and e.get("owner_verified") for e in ws_events)
+                )
+
+                reset_resp = client.post("/api/chat/reset").json()
+                self.assertFalse(ctrl.owner_verified)
+                self.assertFalse(ctrl.gemini.owner_verified)
+                self.assertFalse(client.get("/api/status").json()["owner_verified"])
+                self.assertIsNotNone(reset_resp["session_id"])
+
+    def test_terminate_master_mode_and_shutdown_closes_window(self):
+        import bridge
+        import launch_app
+        import server
+        import voice_auth
+
+        self.assertTrue(voice_auth.is_terminate_master_command("Terminate the master mode"))
+        self.assertTrue(voice_auth.is_terminate_master_command("Please exit master mode now"))
+        self.assertTrue(voice_auth.is_terminate_master_command("Switch back to guest mode"))
+        self.assertFalse(voice_auth.is_terminate_master_command("Don't terminate master mode"))
+
+        class FakeChat:
+            def __init__(self):
+                self.calls = 0
+
+            def send_message(self, prompt):
+                self.calls += 1
+                if self.calls == 1:
+                    return SimpleNamespace(function_calls=[], text="At your service, Master Adarsh.")
+                if self.calls == 2:
+                    return SimpleNamespace(function_calls=[], text="Master mode terminated. Back to normal.")
+                if self.calls == 3:
+                    return SimpleNamespace(
+                        function_calls=[
+                            SimpleNamespace(name="open_app", args={"app_name": "spotify"})
+                        ],
+                        text="",
+                    )
+                return SimpleNamespace(function_calls=[], text="Locked in Guest mode.")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "term.db"
+            with patch("bridge.load_api_keys", return_value=("gsk_t", "gem_t")), patch(
+                "bridge.Groq"
+            ), patch("bridge.genai.Client") as mock_client_cls:
+                mock_client_cls.return_value.chats.create.return_value = FakeChat()
+                ctrl = bridge.VoiceAssistantController(
+                    db_path=db_path, hydrate_memory=False, master_code="1234"
+                )
+            app = server.create_app(db_path=db_path, controller=ctrl, start_bridge=False)
+
+            with TestClient(app) as client, client.websocket_connect("/ws/live") as ws:
+                _ = ws.receive_json()  # initial status
+
+                r1 = client.post(
+                    "/api/ask",
+                    json={"prompt": "I am the master and the code is 1234", "speak": False},
+                )
+                self.assertEqual(r1.status_code, 200)
+                self.assertTrue(ctrl.owner_verified)
+
+                r2 = client.post(
+                    "/api/ask",
+                    json={"prompt": "Terminate the master mode", "speak": False},
+                )
+                self.assertEqual(r2.status_code, 200)
+                self.assertFalse(ctrl.owner_verified)
+                self.assertFalse(ctrl.gemini.owner_verified)
+                self.assertIn("has not verified as master adarsh", ctrl.gemini.system_instruction.lower())
+
+                with patch("app_launcher._launch_windows_target") as mock_launch:
+                    r3 = client.post(
+                        "/api/ask", json={"prompt": "Open Spotify", "speak": False}
+                    )
+                self.assertEqual(r3.status_code, 200)
+                self.assertEqual(mock_launch.call_count, 0)
+
+                with patch("server.signal.raise_signal") as mock_sig, patch("server.threading.Timer") as mock_timer:
+                    shut = client.post("/api/shutdown")
+                    self.assertEqual(shut.status_code, 200)
+                    self.assertTrue(shut.json()["ok"])
+                    mock_timer.assert_called_once()
+                    _ = mock_sig  # imported cleanly for timer callback
+
+                ws_types = []
+                for _ in range(25):
+                    try:
+                        evt = ws.receive_json()
+                    except Exception:
+                        break
+                    ws_types.append(evt.get("type"))
+                    if evt.get("type") == "shutdown":
+                        break
+                self.assertIn("shutdown", ws_types)
+
+        fake_proc = SimpleNamespace(pid=42424, poll=lambda: None)
+        with patch("launch_app.subprocess.run") as mock_run:
+            launch_app.close_desktop_window(fake_proc)
+            if launch_app.sys.platform == "win32":
+                mock_run.assert_called_once()
+                cmd = mock_run.call_args[0][0]
+                self.assertEqual(cmd[:4], ["taskkill", "/F", "/T", "/PID"])
+                self.assertEqual(cmd[4], "42424")
 
 
 if __name__ == "__main__":

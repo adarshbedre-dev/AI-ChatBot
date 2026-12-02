@@ -4,22 +4,25 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PIPPO — Voice Assistant</title>
-  <link rel="stylesheet" href="/styles.css?v=6" />
+  <link rel="stylesheet" href="/styles.css?v=9" />
 </head>
 <body>
-  <div class="app-shell">
+  <div id="app-shell" class="app-shell">
     <!-- Left Sidebar: Chats, Sessions, Search & Settings -->
-    <aside class="sidebar">
+    <aside id="sidebar" class="sidebar">
       <header class="brand">
         <div class="brand-left">
           <span class="brand-mark" aria-hidden="true"></span>
           <span id="brand-title" class="brand-title">PIPPO</span>
           <button id="toggle-identity-btn" class="icon-btn" type="button" title="Edit bot identity & persona">✎</button>
         </div>
-        <span id="ws-badge" class="ws-badge is-offline" title="WebSocket connection">
-          <span class="ws-dot"></span>
-          <span id="ws-label">Connecting</span>
-        </span>
+        <div class="brand-right">
+          <span id="ws-badge" class="ws-badge is-offline" title="WebSocket connection">
+            <span class="ws-dot"></span>
+            <span id="ws-label">Connecting</span>
+          </span>
+          <button id="sidebar-collapse-btn" class="icon-btn" type="button" title="Collapse sidebar">«</button>
+        </div>
       </header>
 
       <form id="identity-form" class="host-box identity-form hidden">
@@ -106,6 +109,9 @@
     <main class="workspace">
       <header class="topbar">
         <div class="topbar-left">
+          <button id="sidebar-toggle-btn" class="sidebar-toggle-btn" type="button" title="Toggle sidebar" aria-label="Toggle sidebar">
+            ☰
+          </button>
           <div class="view-tabs" role="tablist" aria-label="Workspace tabs">
             <button id="tab-assistant-btn" class="view-tab is-active" data-view="assistant" type="button">
               Assistant
@@ -115,7 +121,10 @@
             </button>
           </div>
           <div class="topbar-title-wrap">
-            <span id="active-session-label" class="topbar-title">All Conversations</span>
+            <div class="topbar-title-row">
+              <span id="active-session-label" class="topbar-title">New Chat</span>
+              <span id="auth-pill" class="auth-pill" title="Identity access level">Guest</span>
+            </div>
             <span id="active-session-sub" class="topbar-sub">Hold D2 or use the mic/input below</span>
           </div>
         </div>
@@ -235,6 +244,6 @@
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script src="/app.js?v=6"></script>
+  <script src="/app.js?v=9"></script>
 </body>
 </html>

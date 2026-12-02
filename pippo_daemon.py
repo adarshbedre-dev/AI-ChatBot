@@ -64,6 +64,7 @@ def run_daemon(
     max_cycles: int | None = None,
 ) -> None:
     cycles = 0
+    active_proc: subprocess.Popen | None = None
     print("PIPPO wake daemon listening. Tap D2 once to wake & launch...", flush=True)
 
     try:
@@ -98,12 +99,24 @@ def run_daemon(
             cmd = [sys.executable, str(BASE_DIR / "launch_app.py"), "--url", url]
             if not open_browser:
                 cmd.append("--no-browser")
-            proc = subprocess.Popen(cmd, cwd=str(BASE_DIR))
-            proc.wait()
+            active_proc = subprocess.Popen(cmd, cwd=str(BASE_DIR))
+            active_proc.wait()
+            active_proc = None
             print("[DAEMON] PIPPO returned to sleep.", flush=True)
             time.sleep(0.5)
     except KeyboardInterrupt:
         print("\n[DAEMON] Stopped.", flush=True)
+    finally:
+        if active_proc is not None and active_proc.poll() is None:
+            launch_app.request_server_shutdown(url)
+            try:
+                active_proc.wait(timeout=4.0)
+            except subprocess.TimeoutExpired:
+                active_proc.terminate()
+                try:
+                    active_proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    active_proc.kill()
 
 
 def acquire_single_instance_lock(name: str = "PippoWakeDaemonSingleInstance") -> int | None:

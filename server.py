@@ -138,6 +138,9 @@ def create_app(
         try:
             yield
         finally:
+            broadcast_event({"type": "shutdown", "reason": "server_stopped"})
+            if state["ws_queues"]:
+                await asyncio.sleep(0.15)
             state["stop_event"].set()
             worker = state["worker_thread"]
             if worker is not None and worker.is_alive():
@@ -170,6 +173,20 @@ def create_app(
             "status": ctrl.status if ctrl is not None else "INIT",
             "db_path": str(resolved_db),
         }
+
+    @app.post("/api/shutdown")
+    async def shutdown_route() -> dict[str, Any]:
+        broadcast_event({"type": "shutdown", "reason": "api_shutdown"})
+        state["stop_event"].set()
+
+        def _trigger_exit() -> None:
+            try:
+                signal.raise_signal(signal.SIGINT)
+            except Exception:
+                pass
+
+        threading.Timer(0.15, _trigger_exit).start()
+        return {"ok": True}
 
     @app.get("/api/status")
     def get_status() -> dict[str, Any]:
@@ -265,8 +282,8 @@ def create_app(
     @app.post("/api/chat/reset")
     async def reset_chat() -> dict[str, Any]:
         ctrl = _require_controller()
-        await asyncio.to_thread(ctrl.reset_memory)
-        return {"ok": True}
+        new_session_id = await asyncio.to_thread(ctrl.reset_memory)
+        return {"ok": True, "session_id": new_session_id}
 
     @app.patch("/api/turns/{turn_id}")
     def patch_turn(turn_id: int, req: TurnPatchRequest) -> dict[str, Any]:

@@ -1,17 +1,23 @@
 const STORAGE_KEY = "emo_bot_server_url";
 const THEME_KEY = "pippo_ui_theme";
+const SIDEBAR_KEY = "pippo_sidebar_open";
 const VALID_THEMES = new Set(["cyber", "spotify", "sunset", "sakura", "paper"]);
 
 const state = {
   baseUrl: "",
   theme: "cyber",
+  sidebarOpen: true,
   activeView: "assistant",
+  ownerVerified: false,
+  shuttingDown: false,
   botName: "PIPPO",
   userTitle: "Master",
   identity: {},
   filter: "all",
   query: "",
   sessionId: null,
+  liveSessionId: null,
+  autoSessionApplied: false,
   sessions: [],
   turns: [],
   total: 0,
@@ -27,6 +33,9 @@ const state = {
 };
 
 const el = {
+  appShell: document.getElementById("app-shell"),
+  sidebarToggleBtn: document.getElementById("sidebar-toggle-btn"),
+  sidebarCollapseBtn: document.getElementById("sidebar-collapse-btn"),
   brandTitle: document.getElementById("brand-title"),
   toggleIdentityBtn: document.getElementById("toggle-identity-btn"),
   identityForm: document.getElementById("identity-form"),
@@ -58,6 +67,7 @@ const el = {
   filterPills: Array.from(document.querySelectorAll(".filter-pill")),
   sessionsList: document.getElementById("sessions-list"),
   activeSessionLabel: document.getElementById("active-session-label"),
+  authPill: document.getElementById("auth-pill"),
   turnCount: document.getElementById("turn-count"),
   feed: document.getElementById("feed"),
   composer: document.getElementById("composer"),
@@ -112,6 +122,14 @@ function applyTheme(name) {
   }
 }
 
+function applySidebar(open) {
+  state.sidebarOpen = Boolean(open);
+  if (el.appShell) {
+    el.appShell.classList.toggle("is-sidebar-collapsed", !state.sidebarOpen);
+  }
+  localStorage.setItem(SIDEBAR_KEY, state.sidebarOpen ? "1" : "0");
+}
+
 function switchView(viewName) {
   const target = viewName === "apps" ? "apps" : "assistant";
   state.activeView = target;
@@ -141,6 +159,32 @@ function setWsBadge(live, label) {
   el.wsLabel.textContent = label;
 }
 
+function formatMasterLabel(creatorName) {
+  const raw = String(creatorName || state.identity.creator_name || "Adarsh").trim();
+  if (!raw) return "Master Adarsh";
+  return /^master\b/i.test(raw) ? raw : `Master ${raw}`;
+}
+
+function applyOwnerVerified(verified, creatorName = "") {
+  const next = Boolean(verified);
+  const wasVerified = state.ownerVerified;
+  state.ownerVerified = next;
+  document.documentElement.setAttribute("data-master", next ? "true" : "false");
+  const masterLabel = formatMasterLabel(creatorName);
+  if (el.authPill) {
+    el.authPill.classList.toggle("is-master", next);
+    el.authPill.textContent = next ? masterLabel : "Guest";
+    el.authPill.title = next
+      ? `Verified as ${masterLabel} (apps & respectful mode active)`
+      : "Guest mode — say your secret code to unlock Master mode";
+  }
+  if (!wasVerified && next) {
+    showToast(`${masterLabel} verified`);
+  } else if (wasVerified && !next) {
+    showToast("Master mode terminated — switched to Guest");
+  }
+}
+
 function applyIdentity(data) {
   if (data.bot_name) state.botName = data.bot_name;
   if (data.user_title) state.userTitle = data.user_title;
@@ -156,6 +200,9 @@ function applyIdentity(data) {
   el.promptInput.placeholder = `Ask ${state.botName} anything (or say 'Open Spotify', 'Open Chrome')...`;
   if (data.bot_full_name) {
     el.brandTitle.title = data.bot_full_name;
+  }
+  if (el.authPill && state.ownerVerified) {
+    el.authPill.textContent = formatMasterLabel(state.identity.creator_name);
   }
 }
 
@@ -185,6 +232,17 @@ function applyStatus(payload) {
   }
   if (payload.bot_name || payload.user_title) {
     applyIdentity(payload);
+  }
+  if (payload.owner_verified !== undefined) {
+    applyOwnerVerified(payload.owner_verified, payload.creator_name || "");
+  }
+  if (payload.session_id !== undefined && payload.session_id !== null) {
+    state.liveSessionId = Number(payload.session_id);
+    if (!state.autoSessionApplied) {
+      state.autoSessionApplied = true;
+      state.sessionId = state.liveSessionId;
+      el.activeSessionLabel.textContent = "New Chat";
+    }
   }
 }
 
@@ -247,24 +305,30 @@ function renderSessions() {
   if (!el.sessionsList) return;
   el.sessionsList.innerHTML = "";
 
-  const allBtn = createEl("button", `session-item${state.sessionId === null ? " is-active" : ""}`);
-  allBtn.type = "button";
-  allBtn.appendChild(createEl("div", "session-item-title", "All Conversations"));
-  allBtn.appendChild(createEl("div", "session-item-meta", `${state.sessions.length} sessions`));
-  allBtn.addEventListener("click", () => {
-    state.sessionId = null;
-    el.activeSessionLabel.textContent = "All Conversations";
-    switchView("assistant");
-    renderSessions();
-    fetchTurns();
-  });
-  el.sessionsList.appendChild(allBtn);
+  if (state.liveSessionId !== null && !state.sessions.some((s) => Number(s.id) === Number(state.liveSessionId))) {
+    const curBtn = createEl(
+      "button",
+      `session-item${Number(state.sessionId) === Number(state.liveSessionId) ? " is-active" : ""}`
+    );
+    curBtn.type = "button";
+    curBtn.appendChild(createEl("div", "session-item-title", "New Chat (Current)"));
+    curBtn.appendChild(createEl("div", "session-item-meta", "Active session"));
+    curBtn.addEventListener("click", () => {
+      state.sessionId = state.liveSessionId;
+      el.activeSessionLabel.textContent = "New Chat";
+      switchView("assistant");
+      renderSessions();
+      fetchTurns();
+    });
+    el.sessionsList.appendChild(curBtn);
+  }
 
   for (const sess of state.sessions) {
     const isActive = state.sessionId !== null && Number(state.sessionId) === Number(sess.id);
     const btn = createEl("button", `session-item${isActive ? " is-active" : ""}`);
     btn.type = "button";
-    const title = sess.preview ? String(sess.preview) : `Session #${sess.id}`;
+    const isCurrent = state.liveSessionId !== null && Number(sess.id) === Number(state.liveSessionId);
+    const title = sess.preview ? String(sess.preview) : (isCurrent ? "New Chat" : `Session #${sess.id}`);
     btn.appendChild(createEl("div", "session-item-title", title));
 
     const meta = createEl("div", "session-item-meta");
@@ -281,6 +345,19 @@ function renderSessions() {
     });
     el.sessionsList.appendChild(btn);
   }
+
+  const allBtn = createEl("button", `session-item${state.sessionId === null ? " is-active" : ""}`);
+  allBtn.type = "button";
+  allBtn.appendChild(createEl("div", "session-item-title", "All Conversations"));
+  allBtn.appendChild(createEl("div", "session-item-meta", `${state.sessions.length} saved sessions`));
+  allBtn.addEventListener("click", () => {
+    state.sessionId = null;
+    el.activeSessionLabel.textContent = "All Conversations";
+    switchView("assistant");
+    renderSessions();
+    fetchTurns();
+  });
+  el.sessionsList.appendChild(allBtn);
 }
 
 function renderFeed() {
@@ -605,10 +682,42 @@ function connectWebSocket() {
       renderFeed();
       fetchSessions();
     } else if (msg.type === "memory_reset") {
+      if (msg.owner_verified !== undefined) {
+        applyOwnerVerified(msg.owner_verified);
+      } else {
+        applyOwnerVerified(false);
+      }
+      if (msg.session_id !== undefined && msg.session_id !== null) {
+        state.liveSessionId = Number(msg.session_id);
+        state.sessionId = state.liveSessionId;
+        state.autoSessionApplied = true;
+        el.activeSessionLabel.textContent = "New Chat";
+        renderSessions();
+        fetchTurns();
+      }
       showToast("Fresh chat context started");
+    } else if (msg.type === "owner_verified") {
+      applyOwnerVerified(msg.owner_verified, msg.creator_name || "");
+    } else if (msg.type === "shutdown") {
+      state.shuttingDown = true;
+      clearInterval(state.pingTimer);
+      applyStatus({ status: "OFFLINE", detail: "Server stopped — closing window" });
+      try {
+        socket.close();
+      } catch (_err) {
+        // Ignore close error during shutdown
+      }
+      setTimeout(() => {
+        try {
+          window.close();
+        } catch (_err) {
+          // Ignore if browser blocks script-closing normal tabs
+        }
+      }, 100);
     } else if (msg.type === "action" && msg.summary) {
       showToast(msg.summary);
     } else if (msg.type === "sleep") {
+      applyOwnerVerified(Boolean(msg.owner_verified));
       applyStatus({ status: "OFFLINE", detail: "Sleeping (inactive)" });
       showToast("PIPPO went to sleep after inactivity");
     }
@@ -616,6 +725,10 @@ function connectWebSocket() {
 
   socket.addEventListener("close", () => {
     clearInterval(state.pingTimer);
+    if (state.shuttingDown) {
+      setWsBadge(false, "Stopped");
+      return;
+    }
     setWsBadge(false, "Reconnecting");
     setTimeout(() => {
       if (state.ws === socket) connectWebSocket();
@@ -780,16 +893,30 @@ el.newChatBtn.addEventListener("click", async () => {
   try {
     const res = await fetch(apiUrl("/api/chat/reset"), { method: "POST" });
     if (!res.ok) throw new Error();
-    state.sessionId = null;
-    el.activeSessionLabel.textContent = "All Conversations";
+    const data = await res.json();
+    if (data.session_id !== undefined && data.session_id !== null) {
+      state.liveSessionId = Number(data.session_id);
+      state.sessionId = state.liveSessionId;
+    } else {
+      state.sessionId = null;
+    }
+    state.autoSessionApplied = true;
+    el.activeSessionLabel.textContent = "New Chat";
     switchView("assistant");
     renderSessions();
     fetchTurns();
-    showToast("Fresh chat context ready (DB logs preserved)");
+    showToast("Started a fresh chat");
   } catch {
     showToast("Could not reset context");
   }
 });
+
+if (el.sidebarToggleBtn) {
+  el.sidebarToggleBtn.addEventListener("click", () => applySidebar(!state.sidebarOpen));
+}
+if (el.sidebarCollapseBtn) {
+  el.sidebarCollapseBtn.addEventListener("click", () => applySidebar(false));
+}
 
 function triggerExport(fmt) {
   const params = new URLSearchParams({ format: fmt });
@@ -881,12 +1008,15 @@ el.hostResetBtn.addEventListener("click", () => {
   showToast("Switched to local server");
 });
 
-function init() {
+async function init() {
   state.baseUrl = localStorage.getItem(STORAGE_KEY) || "";
   applyTheme(localStorage.getItem(THEME_KEY) || "cyber");
+  applyOwnerVerified(false);
+  const savedSidebar = localStorage.getItem(SIDEBAR_KEY);
+  applySidebar(savedSidebar === null ? true : savedSidebar === "1");
   switchView("assistant");
   updateHostUi();
-  fetchStatus();
+  await fetchStatus();
   fetchApps();
   fetchSessions();
   fetchTurns();
