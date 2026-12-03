@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PIPPO — Voice Assistant</title>
-  <link rel="stylesheet" href="/styles.css?v=10" />
+  <link rel="stylesheet" href="/styles.css?v=11" />
 </head>
 <body>
   <div id="app-shell" class="app-shell">
@@ -141,13 +141,29 @@
 
       <!-- Assistant View: Centered Eyes + Clean Chat Feed + Composer -->
       <div id="assistant-view" class="tab-view">
+        <div class="ambient-hearts" aria-hidden="true">
+          <span>♥</span><span>♥</span><span>♥</span><span>♥</span><span>♥</span><span>♥</span><span>♥</span>
+        </div>
         <section class="hero-center">
-          <section class="emo-oled" id="emo-oled" data-state="offline" aria-live="polite">
+          <div id="persona-bar" class="persona-bar" role="group" aria-label="Character Personalities">
+            <button class="persona-chip is-active" data-persona-choice="pippo" type="button" title="Original PIPPO (Master mode & apps)">PIPPO</button>
+            <button class="persona-chip" data-persona-choice="girlfriend" type="button" title="Lovey-dovey affectionate girlfriend">Girlfriend</button>
+            <button class="persona-chip" data-persona-choice="tsundere" type="button" title="Sharp tongue, secretly caring">Tsundere</button>
+            <button class="persona-chip" data-persona-choice="bro" type="button" title="Chill guy best friend">Best Friend</button>
+            <button class="persona-chip" data-persona-choice="mature" type="button" title="Calm mature confidant">Mature</button>
+            <button class="persona-chip" data-persona-choice="coach" type="button" title="Empathetic relationship coach">Coach</button>
+          </div>
+          <section class="emo-oled" id="emo-oled" data-state="offline" data-persona="pippo" aria-live="polite">
             <div class="emo-stage">
+              <div class="emo-char-hearts" aria-hidden="true">
+                <span>♥</span><span>♥</span>
+              </div>
+              <span class="emo-char-spark" aria-hidden="true">✦</span>
               <div class="emo-face">
-                <span class="emo-eye left"></span>
+                <span class="emo-eye left"><span class="emo-blush" aria-hidden="true"></span></span>
+                <span class="emo-shades-bridge" aria-hidden="true"></span>
                 <span id="emo-mouth" class="emo-mouth" aria-hidden="true"></span>
-                <span class="emo-eye right"></span>
+                <span class="emo-eye right"><span class="emo-blush" aria-hidden="true"></span></span>
               </div>
               <div class="emo-listening-panel" aria-hidden="true">
                 <div class="emo-listening-bars">
@@ -244,6 +260,6 @@
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script src="/app.js?v=10"></script>
+  <script src="/app.js?v=11"></script>
 </body>
 </html>

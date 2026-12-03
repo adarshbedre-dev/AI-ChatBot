@@ -16,6 +16,7 @@ from xml.sax.saxutils import escape as xml_escape
 
 import app_launcher
 import db
+import personas
 import voice_auth
 
 try:
@@ -101,7 +102,12 @@ def build_system_instruction(
     *,
     owner_verified: bool = True,
     master_lock_enabled: bool = False,
+    persona_id: str = "pippo",
 ) -> str:
+    spec = personas.get_persona(persona_id)
+    if spec.id != "pippo":
+        return spec.system_prompt
+
     full_part = (
         f" Your full title is {bot_full_name}; when asked your name, say {bot_name} first "
         f"and then your full title, while casually responding whenever called {bot_name}."
@@ -347,13 +353,36 @@ def send_oled(
     time.sleep(0.08)
 
 
-def _start_tts_stream_process(text: str) -> tuple[subprocess.Popen, int] | tuple[None, int]:
+def _resolve_tts_settings(persona: personas.PersonaSpec | None = None) -> tuple[str, str, str, str, int, int]:
+    if persona is not None and persona.id != "pippo":
+        return (
+            persona.tts_voice,
+            persona.tts_rate,
+            persona.tts_pitch,
+            persona.sapi_voice,
+            persona.sapi_rate,
+            persona.sapi_pitch,
+        )
+    return (
+        TTS_VOICE,
+        TTS_RATE,
+        TTS_PITCH,
+        PYTTSX3_VOICE,
+        PYTTSX3_RATE,
+        PYTTSX3_PITCH,
+    )
+
+
+def _start_tts_stream_process(
+    text: str, *, persona: personas.PersonaSpec | None = None
+) -> tuple[subprocess.Popen, int] | tuple[None, int]:
     clean = text.strip()
     if not clean:
         return None, 0
+    _e_voice, _e_rate, _e_pitch, s_voice, s_rate, s_pitch = _resolve_tts_settings(persona)
     # Run pyttsx3 in a short-lived unbuffered subprocess so Windows SAPI5 COM
     # state cannot deadlock the main loop and word boundaries stream live.
-    prefix = f"<pitch absmiddle='{PYTTSX3_PITCH}'>" if PYTTSX3_PITCH != 0 else ""
+    prefix = f"<pitch absmiddle='{s_pitch}'>" if s_pitch != 0 else ""
     payload = f"{prefix}{xml_escape(clean)}</pitch>" if prefix else clean
     script = (
         "import sys, pyttsx3\n"
@@ -380,8 +409,8 @@ def _start_tts_stream_process(text: str) -> tuple[subprocess.Popen, int] | tuple
             "-c",
             script,
             payload,
-            PYTTSX3_VOICE,
-            str(PYTTSX3_RATE),
+            s_voice,
+            str(s_rate),
             str(len(prefix)),
         ],
         stdout=subprocess.PIPE,
@@ -474,13 +503,16 @@ def _speak_with_edge(
     ser: serial.Serial | None,
     clean_reply: str,
     on_subtitle: Callable[[str], None] | None = None,
+    *,
+    persona: personas.PersonaSpec | None = None,
 ) -> bool:
     if edge_tts is None:
         return False
+    e_voice, e_rate, e_pitch, *_ = _resolve_tts_settings(persona)
     try:
         mp3_bytes, boundaries = asyncio.run(
             asyncio.wait_for(
-                _fetch_edge_tts(clean_reply, TTS_VOICE, TTS_RATE, TTS_PITCH),
+                _fetch_edge_tts(clean_reply, e_voice, e_rate, e_pitch),
                 timeout=10.0,
             )
         )
@@ -539,13 +571,13 @@ def _speak_with_edge(
         sd.stop()
 
 
-def speak_text(text: str) -> None:
+def speak_text(text: str, *, persona: personas.PersonaSpec | None = None) -> None:
     clean = _normalize_ascii(text)
     if not clean:
         return
-    if TTS_ENGINE == "edge" and _speak_with_edge(None, clean):
+    if TTS_ENGINE == "edge" and _speak_with_edge(None, clean, persona=persona):
         return
-    proc, _ = _start_tts_stream_process(clean)
+    proc, _ = _start_tts_stream_process(clean, persona=persona)
     if proc is None:
         return
     try:
@@ -567,18 +599,22 @@ def display_and_speak_reply(
     ser: serial.Serial | None,
     reply: str,
     on_subtitle: Callable[[str], None] | None = None,
+    *,
+    persona: personas.PersonaSpec | None = None,
 ) -> None:
     clean_reply = _normalize_ascii(reply)
     if not clean_reply:
         return
 
-    # Start sliding Emo eyes up immediately while TTS initializes
+    # Start sliding PIPPO eyes up immediately while TTS initializes
     _push_oled_and_subtitle(ser, "", on_subtitle)
 
-    if TTS_ENGINE == "edge" and _speak_with_edge(ser, clean_reply, on_subtitle=on_subtitle):
+    if TTS_ENGINE == "edge" and _speak_with_edge(
+        ser, clean_reply, on_subtitle=on_subtitle, persona=persona
+    ):
         return
 
-    proc, _ = _start_tts_stream_process(clean_reply)
+    proc, _ = _start_tts_stream_process(clean_reply, persona=persona)
     if proc is None or proc.stdout is None:
         _push_oled_and_subtitle(ser, build_subtitle_trail(clean_reply), on_subtitle)
         time.sleep(SUBTITLE_END_HOLD)
@@ -703,13 +739,25 @@ class GeminiResponder:
         }
         self.owner_verified = True
         self.master_lock_enabled = False
+        self.persona_id = personas.DEFAULT_PERSONA_ID
         self.system_instruction = build_system_instruction(
             **self.identity,
             owner_verified=self.owner_verified,
             master_lock_enabled=self.master_lock_enabled,
+            persona_id=self.persona_id,
         )
         self.history: deque[dict[str, str]] = deque(maxlen=max(4, MEMORY_TURNS * 2))
         self.loaded_turn_ids: set[int] = set()
+        self.chat = self._create_chat(self.models[self.model_idx])
+
+    def set_persona(self, persona_id: str) -> None:
+        self.persona_id = personas.get_persona(persona_id).id
+        self.system_instruction = build_system_instruction(
+            **self.identity,
+            owner_verified=self.owner_verified,
+            master_lock_enabled=self.master_lock_enabled,
+            persona_id=self.persona_id,
+        )
         self.chat = self._create_chat(self.models[self.model_idx])
 
     def set_owner_verified(
@@ -722,6 +770,7 @@ class GeminiResponder:
             **self.identity,
             owner_verified=self.owner_verified,
             master_lock_enabled=self.master_lock_enabled,
+            persona_id=self.persona_id,
         )
         self.chat = self._create_chat(self.models[self.model_idx])
 
@@ -748,6 +797,7 @@ class GeminiResponder:
             **self.identity,
             owner_verified=self.owner_verified,
             master_lock_enabled=self.master_lock_enabled,
+            persona_id=self.persona_id,
         )
         self.chat = self._create_chat(self.models[self.model_idx])
 
@@ -767,7 +817,7 @@ class GeminiResponder:
         self.chat = self._create_chat(self.models[self.model_idx])
 
     def _build_gemini_tools(self) -> list[types.Tool] | None:
-        if self.tool_executor is None:
+        if self.tool_executor is None or not personas.get_persona(self.persona_id).supports_tools:
             return None
         declarations = [
             types.FunctionDeclaration(
@@ -780,7 +830,7 @@ class GeminiResponder:
         return [types.Tool(function_declarations=declarations)]
 
     def _build_groq_tools(self) -> list[dict[str, Any]] | None:
-        if self.tool_executor is None:
+        if self.tool_executor is None or not personas.get_persona(self.persona_id).supports_tools:
             return None
         return [
             {
@@ -1004,6 +1054,7 @@ class VoiceAssistantController:
         self.session_id = db.create_session(socket.gethostname(), db_path=self.db_path)
         self.master_code = (master_code or "").strip()
         self.owner_verified = not bool(self.master_code)
+        self.persona_id = personas.DEFAULT_PERSONA_ID
         self.hydrate_memory_enabled = bool(hydrate_memory)
         self.isolate_guest_memory = bool(isolate_guest_memory)
 
@@ -1053,6 +1104,8 @@ class VoiceAssistantController:
             if (was_waiting or self.status == "BOOTING") and (
                 self.ser is not None and self.ser.is_open
             ):
+                spec = personas.get_persona(self.persona_id)
+                self._safe_send_oled("PERSONA", str(spec.oled_index))
                 self._set_status("READY", "Hold button to speak")
                 self._safe_send_oled("READY", "Hold button to speak")
 
@@ -1113,14 +1166,65 @@ class VoiceAssistantController:
             lines.append(f"- User asked: {item['user_text']} | Reply: {item['ai_reply']}")
         return "\n".join(lines)
 
+    def _apply_persona_state(
+        self,
+        persona_id: str,
+        *,
+        clear_history: bool = True,
+        notify_oled: bool = True,
+    ) -> personas.PersonaSpec:
+        spec = personas.get_persona(persona_id)
+        self.persona_id = spec.id
+        self.owner_verified = (
+            (not bool(self.master_code)) if spec.supports_master_mode else False
+        )
+        if clear_history:
+            self.gemini.reset_history()
+        self.gemini.set_persona(spec.id)
+        self.gemini.set_owner_verified(
+            self.owner_verified,
+            master_lock_enabled=bool(self.master_code) and spec.supports_master_mode,
+        )
+        if notify_oled:
+            self._safe_send_oled("PERSONA", str(spec.oled_index))
+        self._emit(
+            "persona",
+            persona=spec.to_public_dict(),
+            owner_verified=self.owner_verified,
+            creator_name=self.identity["creator_name"],
+        )
+        return spec
+
+    def set_persona(self, persona_id: str) -> dict[str, Any]:
+        clean = (persona_id or "").strip().lower()
+        if clean not in personas.PERSONAS:
+            raise ValueError(f"Unknown character persona: {persona_id}")
+        self.touch_activity()
+        with self._io_lock:
+            spec = self._apply_persona_state(clean, clear_history=True, notify_oled=True)
+            if self.ser is not None and self.ser.is_open and self.status == "READY":
+                self._safe_send_oled("READY", f"{spec.label} mode")
+        detail = f"Character: {spec.label}"
+        self._set_status(
+            "READY" if self.status == "STARTING" else self.status,
+            detail,
+        )
+        return {
+            "persona": spec.to_public_dict(),
+            "owner_verified": self.owner_verified,
+        }
+
     def reset_memory(self) -> int:
         self.touch_activity()
         with self._io_lock:
-            self.owner_verified = not bool(self.master_code)
+            spec = personas.get_persona(self.persona_id)
+            self.owner_verified = (
+                (not bool(self.master_code)) if spec.supports_master_mode else False
+            )
             self.gemini.reset_history()
             self.gemini.set_owner_verified(
                 self.owner_verified,
-                master_lock_enabled=bool(self.master_code),
+                master_lock_enabled=bool(self.master_code) and spec.supports_master_mode,
             )
             self.session_id = db.create_session(
                 socket.gethostname(), arduino_port=self.port, db_path=self.db_path
@@ -1129,6 +1233,7 @@ class VoiceAssistantController:
             "memory_reset",
             session_id=self.session_id,
             owner_verified=self.owner_verified,
+            persona=spec.to_public_dict(),
         )
         return self.session_id
 
@@ -1144,6 +1249,7 @@ class VoiceAssistantController:
         self.status = status
         if status != "ERROR":
             self.last_error = None
+        spec = personas.get_persona(self.persona_id)
         self._emit(
             "status",
             status=status,
@@ -1152,6 +1258,7 @@ class VoiceAssistantController:
             session_id=self.session_id,
             llm_model=self.gemini.last_model_used,
             owner_verified=self.owner_verified,
+            persona=spec.to_public_dict(),
             bot_name=self.identity["bot_name"],
             bot_full_name=self.identity["bot_full_name"],
             user_title=self.identity["user_title"],
@@ -1159,6 +1266,12 @@ class VoiceAssistantController:
         )
 
     def get_status(self) -> dict[str, Any]:
+        spec = personas.get_persona(self.persona_id)
+        active_tts = (
+            (spec.tts_voice if TTS_ENGINE == "edge" else spec.sapi_voice)
+            if spec.id != "pippo"
+            else (TTS_VOICE if TTS_ENGINE == "edge" else PYTTSX3_VOICE)
+        )
         return {
             "status": self.status,
             "arduino_connected": bool(self.ser is not None and self.ser.is_open),
@@ -1167,8 +1280,9 @@ class VoiceAssistantController:
             "stt_model": GROQ_MODEL,
             "llm_model": self.gemini.last_model_used,
             "tts_engine": TTS_ENGINE,
-            "tts_voice": TTS_VOICE if TTS_ENGINE == "edge" else PYTTSX3_VOICE,
+            "tts_voice": active_tts,
             "owner_verified": self.owner_verified,
+            "persona": spec.to_public_dict(),
             "bot_name": self.identity["bot_name"],
             "bot_full_name": self.identity["bot_full_name"],
             "user_title": self.identity["user_title"],
@@ -1179,6 +1293,23 @@ class VoiceAssistantController:
         }
 
     def _execute_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        spec = personas.get_persona(self.persona_id)
+        if not spec.supports_tools:
+            res = {
+                "ok": False,
+                "locked": True,
+                "oled_text": "Chat Only",
+                "summary": f"{spec.label} mode is conversation-only; switch to Main PIPPO for device actions.",
+            }
+            self._emit(
+                "action",
+                tool=name,
+                ok=False,
+                summary=res["summary"],
+                oled_text=res["oled_text"],
+            )
+            return res
+
         if self.master_code and not self.owner_verified:
             res = {
                 "ok": False,
@@ -1279,9 +1410,32 @@ class VoiceAssistantController:
         return self.ask_text(transcript, speak=speak, source="voice")
 
     def _prepare_user_prompt(self, raw_text: str) -> tuple[str, str, bool, bool]:
-        """Handle secret-code unlock or Master mode termination and mask secret digits."""
+        """Handle persona switch commands, secret-code unlock, or Master termination."""
         clean = raw_text.strip()
+        switch_target = personas.match_persona_switch_command(clean)
+        switched_spec: personas.PersonaSpec | None = None
+        if switch_target is not None and switch_target != self.persona_id:
+            switched_spec = self._apply_persona_state(
+                switch_target, clear_history=True, notify_oled=True
+            )
+
+        active_spec = personas.get_persona(self.persona_id)
+        if not active_spec.supports_master_mode:
+            if switched_spec is not None:
+                llm_prompt = (
+                    f"[System notice: You just switched into {switched_spec.label} character mode. "
+                    f"Respond immediately in character with a lively greeting or answer.]\n{clean}"
+                )
+                return clean, llm_prompt, False, False
+            return clean, clean, False, False
+
         if not self.master_code:
+            if switched_spec is not None:
+                llm_prompt = (
+                    "[System notice: You just switched back to Main PIPPO mode. Reply in PIPPO style.]\n"
+                    f"{clean}"
+                )
+                return clean, llm_prompt, False, False
             return clean, clean, False, False
 
         matched, masked = voice_auth.check_and_mask_master_code(clean, self.master_code)
@@ -1308,6 +1462,12 @@ class VoiceAssistantController:
                     "[System notice: LOCKED — The speaker asked to turn on or access Master mode WITHOUT giving the valid secret code. "
                     "Master mode MUST stay OFF and tools remain LOCKED. Do NOT claim Master mode is active, do NOT be polite, "
                     "do NOT call them Master; refuse in your normal witty/savage Guest style and demand the secret code.]\n"
+                    f"{clean}"
+                )
+                return clean, llm_prompt, False, False
+            if switched_spec is not None:
+                llm_prompt = (
+                    "[System notice: You just switched back to Main PIPPO (Guest mode). Respond in PIPPO's witty/savage Guest style.]\n"
                     f"{clean}"
                 )
                 return clean, llm_prompt, False, False
@@ -1372,15 +1532,22 @@ class VoiceAssistantController:
                 self._emit("turn", turn=turn)
 
                 self._set_status("SPEAKING", reply)
+                active_persona = personas.get_persona(self.persona_id)
                 if speak:
                     try:
                         display_and_speak_reply(
-                            self.ser, reply, on_subtitle=self._emit_subtitle
+                            self.ser,
+                            reply,
+                            on_subtitle=self._emit_subtitle,
+                            persona=active_persona,
                         )
                     except (serial.SerialException, OSError):
                         self._close_serial()
                         display_and_speak_reply(
-                            None, reply, on_subtitle=self._emit_subtitle
+                            None,
+                            reply,
+                            on_subtitle=self._emit_subtitle,
+                            persona=active_persona,
                         )
                 else:
                     trail = build_subtitle_trail(reply)
@@ -1456,7 +1623,13 @@ class VoiceAssistantController:
 
             print("[TTS] Speaking...", flush=True)
             self._set_status("SPEAKING", reply)
-            display_and_speak_reply(self.ser, reply, on_subtitle=self._emit_subtitle)
+            active_persona = personas.get_persona(self.persona_id)
+            display_and_speak_reply(
+                self.ser,
+                reply,
+                on_subtitle=self._emit_subtitle,
+                persona=active_persona,
+            )
 
             self.ser.reset_input_buffer()
             print("[READY] Hold button on D2 to speak...", flush=True)
@@ -1495,6 +1668,8 @@ class VoiceAssistantController:
                             self.session_id, self.port or "", db_path=self.db_path
                         )
                         with self._io_lock:
+                            spec = personas.get_persona(self.persona_id)
+                            self._safe_send_oled("PERSONA", str(spec.oled_index))
                             if self.ui_ready_event.is_set():
                                 self._set_status("READY", "Hold button to speak")
                                 self._safe_send_oled("READY", "Hold button to speak")
@@ -1539,6 +1714,8 @@ class VoiceAssistantController:
                             cmd = self.ser.readline().decode("utf-8", errors="ignore").strip()
                         if cmd == "WAKE":
                             self.touch_activity()
+                            spec = personas.get_persona(self.persona_id)
+                            self._safe_send_oled("PERSONA", str(spec.oled_index))
                             self._safe_send_oled("READY", "Hold button to speak")
                             self._set_status("READY", "Hold button to speak")
                             continue
@@ -1604,7 +1781,7 @@ def list_available_voices() -> None:
     engine = pyttsx3.init()
     for idx, voice in enumerate(engine.getProperty("voices")):
         print(f"  [{idx}] {voice.name}")
-    print("\nRecommended edge-tts cute/EMO neural voices:")
+    print("\nRecommended edge-tts neural voices for PIPPO:")
     for name in ("en-US-AnaNeural", "en-US-AriaNeural", "en-US-JennyNeural", "en-IN-NeerjaNeural", "en-US-GuyNeural"):
         print(f"  - {name}")
     print(f"\nActive config: TTS_ENGINE={TTS_ENGINE}, TTS_VOICE={TTS_VOICE}, TTS_PITCH={TTS_PITCH}, TTS_RATE={TTS_RATE}")

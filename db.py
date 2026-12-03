@@ -15,7 +15,7 @@ _MEMORY_STOPWORDS = {
     "had", "her", "was", "one", "our", "out", "has", "have", "what", "when",
     "where", "who", "why", "how", "with", "this", "that", "from", "they",
     "will", "would", "there", "their", "about", "which", "could", "did",
-    "does", "please", "tell", "say", "emo",
+    "does", "please", "tell", "say", "pippo", "emo",
 }
 
 

@@ -1,11 +1,26 @@
 const STORAGE_KEY = "emo_bot_server_url";
 const THEME_KEY = "pippo_ui_theme";
 const SIDEBAR_KEY = "pippo_sidebar_open";
-const VALID_THEMES = new Set(["cyber", "spotify", "sunset", "sakura", "paper"]);
+const MANUAL_THEMES = new Set(["cyber", "spotify", "sunset", "sakura", "paper"]);
+const VALID_THEMES = new Set([
+  "cyber",
+  "spotify",
+  "sunset",
+  "sakura",
+  "paper",
+  "girlfriend",
+  "tsundere",
+  "bro",
+  "mature",
+  "coach",
+]);
 
 const state = {
   baseUrl: "",
   theme: "cyber",
+  manualTheme: "cyber",
+  persona: "pippo",
+  personaMeta: null,
   sidebarOpen: true,
   activeView: "assistant",
   ownerVerified: false,
@@ -76,6 +91,7 @@ const el = {
   speakCheckbox: document.getElementById("speak-checkbox"),
   sendBtn: document.getElementById("send-btn"),
   themeChips: Array.from(document.querySelectorAll(".theme-chip")),
+  personaChips: Array.from(document.querySelectorAll(".persona-chip")),
   viewTabs: Array.from(document.querySelectorAll(".view-tab")),
   assistantView: document.getElementById("assistant-view"),
   appsView: document.getElementById("apps-view"),
@@ -112,13 +128,79 @@ function wsUrl(path) {
   return `${base.replace(/^http/i, "ws")}${path}`;
 }
 
-function applyTheme(name) {
+function applyTheme(name, { persist = true } = {}) {
   const chosen = VALID_THEMES.has(name) ? name : "cyber";
   state.theme = chosen;
   document.documentElement.setAttribute("data-theme", chosen);
-  localStorage.setItem(THEME_KEY, chosen);
+  if (persist && MANUAL_THEMES.has(chosen)) {
+    state.manualTheme = chosen;
+    localStorage.setItem(THEME_KEY, chosen);
+  }
   for (const chip of el.themeChips) {
     chip.classList.toggle("is-active", chip.dataset.themeChoice === chosen);
+  }
+}
+
+function applyPersona(personaObj, { notify = false } = {}) {
+  if (!personaObj || !personaObj.id) return;
+  const prevId = state.persona;
+  const nextId = String(personaObj.id).toLowerCase();
+  state.persona = nextId;
+  state.personaMeta = personaObj;
+
+  document.documentElement.setAttribute("data-persona", nextId);
+  if (el.emoOled) {
+    el.emoOled.dataset.persona = nextId;
+  }
+  for (const chip of el.personaChips) {
+    chip.classList.toggle("is-active", chip.dataset.personaChoice === nextId);
+  }
+
+  if (personaObj.ui_theme) {
+    applyTheme(personaObj.ui_theme, { persist: false });
+  } else {
+    applyTheme(state.manualTheme || "cyber", { persist: false });
+  }
+
+  if (nextId !== "pippo") {
+    state.ownerVerified = false;
+    document.documentElement.setAttribute("data-master", "false");
+    if (el.authPill) {
+      el.authPill.classList.remove("is-master");
+      el.authPill.textContent = `${personaObj.label} · Chat`;
+      el.authPill.title = "Conversational character mode (switch to PIPPO for apps/Master mode)";
+    }
+    el.promptInput.placeholder = `Chat with ${personaObj.label} (say 'Back to Pippo' for apps)...`;
+  } else {
+    applyOwnerVerified(state.ownerVerified, state.identity.creator_name || "");
+    el.promptInput.placeholder = `Ask ${state.botName} anything (or say 'Open Spotify', 'Open Chrome')...`;
+  }
+
+  if (prevId !== nextId) {
+    renderFeed();
+    if (notify) {
+      showToast(`Character switched to ${personaObj.label}`);
+    }
+  }
+}
+
+async function selectPersona(personaId) {
+  try {
+    const res = await fetch(apiUrl("/api/persona"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ persona_id: personaId }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Could not switch character");
+    if (data.persona) {
+      applyPersona(data.persona, { notify: true });
+    }
+    if (data.owner_verified !== undefined && state.persona === "pippo") {
+      applyOwnerVerified(data.owner_verified);
+    }
+  } catch (err) {
+    showToast(err.message || "Could not switch character");
   }
 }
 
@@ -166,6 +248,11 @@ function formatMasterLabel(creatorName) {
 }
 
 function applyOwnerVerified(verified, creatorName = "") {
+  if (state.persona !== "pippo") {
+    state.ownerVerified = false;
+    document.documentElement.setAttribute("data-master", "false");
+    return;
+  }
   const next = Boolean(verified);
   const wasVerified = state.ownerVerified;
   state.ownerVerified = next;
@@ -234,6 +321,9 @@ function applyStatus(payload) {
   }
   if (payload.bot_name || payload.user_title) {
     applyIdentity(payload);
+  }
+  if (payload.persona) {
+    applyPersona(payload.persona);
   }
   if (payload.owner_verified !== undefined) {
     applyOwnerVerified(payload.owner_verified, payload.creator_name || "");
@@ -382,7 +472,12 @@ function renderFeed() {
     const card = createEl("article", `turn-card${turn.starred ? " is-starred" : ""}`);
 
     const userRow = createEl("div", "turn-user");
-    const userRoleLabel = state.ownerVerified ? (state.userTitle || "Master") : "Guest";
+    const userRoleLabel =
+      state.persona === "pippo"
+        ? state.ownerVerified
+          ? state.userTitle || "Master"
+          : "Guest"
+        : "You";
     userRow.appendChild(createEl("span", "turn-tag-role", userRoleLabel));
     userRow.appendChild(createEl("span", "", turn.user_text));
     card.appendChild(userRow);
@@ -701,6 +796,11 @@ function connectWebSocket() {
       showToast("Fresh chat context started");
     } else if (msg.type === "owner_verified") {
       applyOwnerVerified(msg.owner_verified, msg.creator_name || "");
+    } else if (msg.type === "persona" && msg.persona) {
+      applyPersona(msg.persona, { notify: true });
+      if (msg.owner_verified !== undefined && msg.persona.id === "pippo") {
+        applyOwnerVerified(msg.owner_verified, msg.creator_name || "");
+      }
     } else if (msg.type === "shutdown") {
       state.shuttingDown = true;
       clearInterval(state.pingTimer);
@@ -866,8 +966,15 @@ for (const pill of el.filterPills) {
 
 for (const chip of el.themeChips) {
   chip.addEventListener("click", () => {
-    applyTheme(chip.dataset.themeChoice || "cyber");
+    applyTheme(chip.dataset.themeChoice || "cyber", { persist: true });
     showToast(`Theme: ${chip.textContent}`);
+  });
+}
+
+for (const chip of el.personaChips) {
+  chip.addEventListener("click", () => {
+    const targetId = chip.dataset.personaChoice || "pippo";
+    selectPersona(targetId);
   });
 }
 
@@ -1013,7 +1120,9 @@ el.hostResetBtn.addEventListener("click", () => {
 
 async function init() {
   state.baseUrl = localStorage.getItem(STORAGE_KEY) || "";
-  applyTheme(localStorage.getItem(THEME_KEY) || "cyber");
+  const savedTheme = localStorage.getItem(THEME_KEY) || "cyber";
+  state.manualTheme = MANUAL_THEMES.has(savedTheme) ? savedTheme : "cyber";
+  applyTheme(state.manualTheme, { persist: false });
   applyOwnerVerified(false);
   const savedSidebar = localStorage.getItem(SIDEBAR_KEY);
   applySidebar(savedSidebar === null ? true : savedSidebar === "1");

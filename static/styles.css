@@ -102,6 +102,106 @@ html[data-theme="paper"] {
   --eye-glow: rgba(56, 189, 248, 0.45);
 }
 
+html[data-theme="girlfriend"] {
+  --bg: #160610;
+  --surface: #220a18;
+  --surface-2: #321024;
+  --oled-bg: #0c0309;
+  --border: #521d3c;
+  --text: #ffeaf4;
+  --muted: #e5a9ca;
+  --accent: #f472b6;
+  --accent-strong: #db2777;
+  --accent-soft: rgba(244, 114, 182, 0.22);
+  --ok: #4ade80;
+  --listen: #f9a8d4;
+  --warn: #fbcfe8;
+  --music: #6ee7b7;
+  --err: #fda4af;
+  --eye: #ffd9ec;
+  --eye-glow: rgba(244, 114, 182, 0.62);
+}
+
+html[data-theme="tsundere"] {
+  --bg: #150609;
+  --surface: #200a10;
+  --surface-2: #2f1018;
+  --oled-bg: #0a0305;
+  --border: #4d1b26;
+  --text: #ffe9ed;
+  --muted: #dca2ae;
+  --accent: #fb7185;
+  --accent-strong: #e11d48;
+  --accent-soft: rgba(251, 113, 133, 0.20);
+  --ok: #4ade80;
+  --listen: #fda4af;
+  --warn: #fbbf24;
+  --music: #6ee7b7;
+  --err: #f87171;
+  --eye: #ffe4e8;
+  --eye-glow: rgba(251, 113, 133, 0.56);
+}
+
+html[data-theme="bro"] {
+  --bg: #060b14;
+  --surface: #0b1526;
+  --surface-2: #12213b;
+  --oled-bg: #03070e;
+  --border: #1e3357;
+  --text: #e6f2ff;
+  --muted: #93b4da;
+  --accent: #38bdf8;
+  --accent-strong: #0284c7;
+  --accent-soft: rgba(56, 189, 248, 0.18);
+  --ok: #34d399;
+  --listen: #67e8f9;
+  --warn: #facc15;
+  --music: #4ade80;
+  --err: #f87171;
+  --eye: #e0f2fe;
+  --eye-glow: rgba(56, 189, 248, 0.52);
+}
+
+html[data-theme="mature"] {
+  --bg: #0b0a07;
+  --surface: #15130d;
+  --surface-2: #211d13;
+  --oled-bg: #050503;
+  --border: #3a3220;
+  --text: #fbf6ea;
+  --muted: #c8ba98;
+  --accent: #eab308;
+  --accent-strong: #ca8a04;
+  --accent-soft: rgba(234, 179, 8, 0.16);
+  --ok: #4ade80;
+  --listen: #fde047;
+  --warn: #f59e0b;
+  --music: #6ee7b7;
+  --err: #f87171;
+  --eye: #fef3c7;
+  --eye-glow: rgba(234, 179, 8, 0.44);
+}
+
+html[data-theme="coach"] {
+  --bg: #0b0814;
+  --surface: #140f24;
+  --surface-2: #1e1736;
+  --oled-bg: #05030b;
+  --border: #322659;
+  --text: #f3efff;
+  --muted: #baa8e3;
+  --accent: #a78bfa;
+  --accent-strong: #7c3aed;
+  --accent-soft: rgba(167, 139, 250, 0.19);
+  --ok: #34d399;
+  --listen: #c4b5fd;
+  --warn: #fbbf24;
+  --music: #6ee7b7;
+  --err: #fb7185;
+  --eye: #ede9fe;
+  --eye-glow: rgba(167, 139, 250, 0.54);
+}
+
 * {
   box-sizing: border-box;
 }
@@ -512,10 +612,87 @@ html[data-master="true"] .workspace::before {
 }
 
 .tab-view {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+
+/* ---------- Ambient Floating Hearts (Girlfriend Mode) ---------- */
+.ambient-hearts {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  opacity: 0;
+  z-index: 0;
+  transition: opacity 1.1s ease;
+}
+
+html[data-persona="girlfriend"] .ambient-hearts,
+html[data-theme="girlfriend"] .ambient-hearts {
+  opacity: 1;
+}
+
+.ambient-hearts span {
+  position: absolute;
+  bottom: -24px;
+  color: rgba(244, 114, 182, 0.34);
+  font-size: 18px;
+  filter: drop-shadow(0 0 8px rgba(244, 114, 182, 0.4));
+  animation: heartFloatUp 9s linear infinite;
+}
+
+.ambient-hearts span:nth-child(1) { left: 8%; font-size: 15px; animation-duration: 8.5s; animation-delay: 0s; }
+.ambient-hearts span:nth-child(2) { left: 21%; font-size: 22px; animation-duration: 10.5s; animation-delay: 1.8s; }
+.ambient-hearts span:nth-child(3) { left: 36%; font-size: 14px; animation-duration: 7.8s; animation-delay: 3.4s; }
+.ambient-hearts span:nth-child(4) { left: 52%; font-size: 20px; animation-duration: 9.6s; animation-delay: 0.7s; }
+.ambient-hearts span:nth-child(5) { left: 68%; font-size: 16px; animation-duration: 8.2s; animation-delay: 4.1s; }
+.ambient-hearts span:nth-child(6) { left: 82%; font-size: 23px; animation-duration: 11s; animation-delay: 2.3s; }
+.ambient-hearts span:nth-child(7) { left: 92%; font-size: 14px; animation-duration: 7.5s; animation-delay: 5.0s; }
+
+/* ---------- Character / Persona Switcher ---------- */
+.persona-bar {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: rgba(0, 0, 0, 0.24);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 4px 7px;
+  backdrop-filter: blur(8px);
+}
+
+html[data-theme="paper"] .persona-bar {
+  background: rgba(255, 255, 255, 0.78);
+}
+
+.persona-chip {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.persona-chip:hover {
+  color: var(--text);
+  background: var(--surface-2);
+}
+
+.persona-chip.is-active {
+  background: var(--accent);
+  color: #090d16;
+  box-shadow: 0 0 14px var(--accent-soft);
 }
 
 .topbar-title-wrap {
@@ -667,6 +844,7 @@ html[data-master="true"] .emo-oled:not([data-state="offline"]):not([data-state="
 }
 
 .emo-eye {
+  position: relative;
   width: 80px;
   height: 80px;
   border-radius: 22px;
@@ -677,7 +855,126 @@ html[data-master="true"] .emo-oled:not([data-state="offline"]):not([data-state="
     height 0.26s ease,
     border-radius 0.26s ease,
     background 0.22s ease,
-    box-shadow 0.22s ease;
+    box-shadow 0.22s ease,
+    clip-path 0.26s ease;
+}
+
+.emo-char-hearts {
+  display: none;
+  position: absolute;
+  top: 16px;
+  left: 26px;
+  right: 26px;
+  justify-content: space-between;
+  font-size: 20px;
+  color: #f472b6;
+  text-shadow: 0 0 12px rgba(244, 114, 182, 0.75);
+  pointer-events: none;
+  animation: emoHeartBob 1.6s ease-in-out infinite;
+}
+
+.emo-char-spark {
+  display: none;
+  position: absolute;
+  top: 14px;
+  right: 28px;
+  font-size: 20px;
+  color: #c4b5fd;
+  text-shadow: 0 0 12px rgba(167, 139, 250, 0.8);
+  pointer-events: none;
+  animation: emoNoteFloat 1.8s ease-in-out infinite;
+}
+
+.emo-blush {
+  display: none;
+  position: absolute;
+  left: 50%;
+  bottom: -14px;
+  width: 24px;
+  height: 4px;
+  border-radius: 999px;
+  background: #fb7185;
+  box-shadow: 0 0 8px rgba(251, 113, 133, 0.7);
+  transform: translateX(-50%);
+}
+
+.emo-shades-bridge {
+  display: none;
+  width: 22px;
+  height: 6px;
+  border-radius: 3px;
+  background: #93c5fd;
+  margin-top: -26px;
+  margin-left: -34px;
+  margin-right: -34px;
+  z-index: 2;
+  pointer-events: none;
+}
+
+/* Character OLED Face Variants (PIPPO stays untouched) */
+.emo-oled[data-persona="girlfriend"]:not([data-state="offline"]):not([data-state="error"]) .emo-char-hearts {
+  display: flex;
+}
+.emo-oled[data-persona="girlfriend"][data-state="ready"] .emo-eye,
+.emo-oled[data-persona="girlfriend"][data-state="thinking"] .emo-eye {
+  border-radius: 32px;
+}
+.emo-oled[data-persona="girlfriend"][data-state="ready"] .emo-mouth {
+  opacity: 0.95;
+  top: 70px;
+  width: 22px;
+  height: 8px;
+  border-radius: 0 0 14px 14px;
+  background: #f9a8d4;
+}
+
+.emo-oled[data-persona="tsundere"]:not([data-state="offline"]):not([data-state="error"]) .emo-blush {
+  display: block;
+}
+.emo-oled[data-persona="tsundere"][data-state="ready"] .emo-eye.left {
+  clip-path: polygon(0 0, 100% 18%, 100% 100%, 0 100%);
+}
+.emo-oled[data-persona="tsundere"][data-state="ready"] .emo-eye.right {
+  clip-path: polygon(0 18%, 100% 0, 100% 100%, 0 100%);
+}
+
+.emo-oled[data-persona="bro"][data-state="ready"] .emo-shades-bridge,
+.emo-oled[data-persona="bro"][data-state="thinking"] .emo-shades-bridge {
+  display: block;
+}
+.emo-oled[data-persona="bro"][data-state="ready"] .emo-eye,
+.emo-oled[data-persona="bro"][data-state="thinking"] .emo-eye {
+  border: 6px solid #e0f2fe;
+  background: #0b192c;
+  border-radius: 14px;
+}
+
+.emo-oled[data-persona="mature"][data-state="ready"] .emo-eye,
+.emo-oled[data-persona="mature"][data-state="thinking"] .emo-eye {
+  clip-path: inset(28% 0 0 0 round 12px);
+}
+.emo-oled[data-persona="mature"][data-state="ready"] .emo-mouth {
+  opacity: 0.75;
+  top: 72px;
+  width: 24px;
+  height: 3px;
+  border-radius: 999px;
+  background: #fde68a;
+}
+
+.emo-oled[data-persona="coach"]:not([data-state="offline"]):not([data-state="error"]) .emo-char-spark {
+  display: block;
+}
+.emo-oled[data-persona="coach"][data-state="ready"] .emo-eye {
+  border-radius: 30px;
+}
+.emo-oled[data-persona="coach"][data-state="ready"] .emo-mouth {
+  opacity: 0.9;
+  top: 70px;
+  width: 24px;
+  height: 8px;
+  border-radius: 0 0 14px 14px;
+  background: #c4b5fd;
 }
 
 .emo-mouth {
@@ -1362,6 +1659,18 @@ html[data-master="true"] .emo-oled:not([data-state="offline"]):not([data-state="
 @keyframes emoNoteFloat {
   0%, 100% { transform: translateY(0) scale(0.95); opacity: 0.72; }
   50% { transform: translateY(-5px) scale(1.12); opacity: 1; }
+}
+
+@keyframes emoHeartBob {
+  0%, 100% { transform: translateY(0) scale(0.95); }
+  50% { transform: translateY(-4px) scale(1.12); }
+}
+
+@keyframes heartFloatUp {
+  0% { transform: translateY(0) rotate(-6deg) scale(0.85); opacity: 0; }
+  12% { opacity: 0.85; }
+  85% { opacity: 0.65; }
+  100% { transform: translateY(-540px) rotate(12deg) scale(1.18); opacity: 0; }
 }
 
 @media (max-width: 840px) {

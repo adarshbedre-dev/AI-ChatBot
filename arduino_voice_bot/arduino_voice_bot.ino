@@ -23,7 +23,17 @@ enum BotState : uint8_t {
   STATE_ERROR
 };
 
+enum PersonaFace : uint8_t {
+  FACE_PIPPO = 0,
+  FACE_GIRLFRIEND = 1,
+  FACE_TSUNDERE = 2,
+  FACE_BRO = 3,
+  FACE_MATURE = 4,
+  FACE_COACH = 5
+};
+
 BotState currentState = STATE_SLEEP;
+PersonaFace personaFace = FACE_PIPPO;
 bool lastBtnState = HIGH;
 
 #define RELEASE_COOLDOWN_MS 700UL
@@ -159,6 +169,12 @@ void setBodyText(const char* msg) {
   bodyBuf[sizeof(bodyBuf) - 1] = '\0';
 }
 
+void drawMiniHeart(int16_t cx, int16_t cy) {
+  display.fillCircle(cx - 2, cy - 1, 2, SSD1306_WHITE);
+  display.fillCircle(cx + 2, cy - 1, 2, SSD1306_WHITE);
+  display.fillTriangle(cx - 4, cy, cx + 4, cy, cx, cy + 5, SSD1306_WHITE);
+}
+
 void drawEmoFrame() {
   display.clearDisplay();
 
@@ -235,6 +251,12 @@ void drawEmoFrame() {
   int16_t ly = ey + (eh - lh) / 2 + dy;
   int16_t ry = ey + (eh - rh) / 2 + dy;
 
+  bool isAwakeNeutral = (currentState == STATE_READY || currentState == STATE_THINKING);
+  if (curSlide < 30 && isAwakeNeutral &&
+      (personaFace == FACE_GIRLFRIEND || personaFace == FACE_COACH) && er < 12) {
+    er = 12;
+  }
+
   if (currentState == STATE_ACTION && curSlide >= 65) {
     // Centered happy ^ ^ confirmation eyes + cute smile
     int16_t mLy = 4 + dy;
@@ -248,6 +270,47 @@ void drawEmoFrame() {
   } else {
     display.fillRoundRect(lx + dx, ly, ew, lh, er, SSD1306_WHITE);
     display.fillRoundRect(rx + dx, ry, ew, rh, er, SSD1306_WHITE);
+  }
+
+  // Character-specific OLED face styling (FACE_PIPPO stays untouched)
+  if (personaFace != FACE_PIPPO && isAwakeNeutral && curSlide < 30 && lh >= 12 && rh >= 12) {
+    if (personaFace == FACE_GIRLFRIEND) {
+      int8_t bob = (animPhase % 2 == 0) ? 0 : -2;
+      drawMiniHeart(11, 13 + bob);
+      drawMiniHeart(116, 13 - bob);
+      display.fillRoundRect(58 + dx, 52, 12, 5, 2, SSD1306_WHITE);
+      display.fillRect(58 + dx, 51, 12, 2, SSD1306_BLACK);
+    } else if (personaFace == FACE_TSUNDERE) {
+      if (currentState == STATE_READY) {
+        display.fillTriangle(lx + dx, ly, lx + dx + ew, ly, lx + dx + ew, ly + 7, SSD1306_BLACK);
+        display.fillTriangle(rx + dx, ry, rx + dx + ew, ry, rx + dx, ry + 7, SSD1306_BLACK);
+      }
+      display.fillRect(lx + dx + 3, ey + eh + 4, 8, 2, SSD1306_WHITE);
+      display.fillRect(rx + dx + ew - 11, ey + eh + 4, 8, 2, SSD1306_WHITE);
+      display.fillRoundRect(60 + dx, 53, 8, 2, 1, SSD1306_WHITE);
+    } else if (personaFace == FACE_BRO) {
+      display.fillRoundRect(lx + dx + 3, ly + 5, ew - 6, lh - 11, 3, SSD1306_BLACK);
+      display.fillRoundRect(rx + dx + 3, ry + 5, ew - 6, rh - 11, 3, SSD1306_BLACK);
+      display.fillRect(lx + dx + ew - 1, ly + 4, (rx - (lx + ew)) + 2, 4, SSD1306_WHITE);
+      display.drawFastHLine(59 + dx, 54, 8, SSD1306_WHITE);
+      display.drawPixel(67 + dx, 53, SSD1306_WHITE);
+    } else if (personaFace == FACE_MATURE) {
+      display.fillRect(lx + dx, ly, ew, lh / 3, SSD1306_BLACK);
+      display.fillRect(rx + dx, ry, ew, rh / 3, SSD1306_BLACK);
+      display.fillRect(58 + dx, 54, 12, 2, SSD1306_WHITE);
+    } else if (personaFace == FACE_COACH) {
+      display.fillCircle(116, 12, 2, SSD1306_WHITE);
+      display.drawFastHLine(112, 12, 9, SSD1306_WHITE);
+      display.drawFastVLine(116, 8, 9, SSD1306_WHITE);
+      display.fillRoundRect(57 + dx, 52, 14, 5, 2, SSD1306_WHITE);
+      display.fillRect(57 + dx, 51, 14, 2, SSD1306_BLACK);
+    }
+  } else if (curSlide >= 65 && (currentState == STATE_LISTENING || currentState == STATE_SPEAKING)) {
+    if (personaFace == FACE_GIRLFRIEND) {
+      drawMiniHeart(119, 8);
+    } else if (personaFace == FACE_BRO) {
+      display.fillRect(lx + ew - 1, ey + 3, (rx - (lx + ew)) + 2, 3, SSD1306_WHITE);
+    }
   }
 
   // Cute eye expression overlays when centered
@@ -406,6 +469,12 @@ void handleSerialCommand(char* line) {
     transitionTo(STATE_SPEAKING, msg);
   } else if (strcmp(status, "ACTION") == 0) {
     transitionTo(STATE_ACTION, msg);
+  } else if (strcmp(status, "PERSONA") == 0) {
+    int p = atoi(msg);
+    if (p >= 0 && p <= 5) {
+      personaFace = (PersonaFace)p;
+      needsRedraw = true;
+    }
   } else if (strcmp(status, "ERROR") == 0) {
     transitionTo(STATE_ERROR, msg);
   } else if (strcmp(status, "SLEEP") == 0 || strcmp(status, "OFFLINE") == 0) {

@@ -119,7 +119,7 @@ def launch(url: str = DEFAULT_URL, *, open_browser: bool = True) -> None:
             if not _is_local_url(target):
                 print(f"Remote bot server at {target} is unreachable; opening UI anyway.")
             else:
-                print(f"Starting local Emo server at {target}...", flush=True)
+                print(f"Starting local PIPPO server at {target}...", flush=True)
                 env = os.environ.copy()
                 env["PIPPO_WAIT_FOR_UI"] = "1" if open_browser else "0"
                 server_proc = subprocess.Popen(
@@ -139,11 +139,11 @@ def launch(url: str = DEFAULT_URL, *, open_browser: bool = True) -> None:
                     raise RuntimeError("Timed out waiting for local server health check.")
 
         if open_browser:
-            print(f"Opening Emo Assistant window -> {target}", flush=True)
+            print(f"Opening PIPPO Desktop App -> {target}", flush=True)
             app_proc = open_desktop_window(target)
 
         if server_proc is not None:
-            print("Emo Assistant running. Press Ctrl+C in this terminal to stop the server.", flush=True)
+            print("PIPPO Desktop App running. Press Ctrl+C in this terminal to close PIPPO & stop the server.", flush=True)
             server_proc.wait()
     except KeyboardInterrupt:
         print("\nStopping PIPPO server & closing desktop window...", flush=True)
@@ -163,7 +163,7 @@ def launch(url: str = DEFAULT_URL, *, open_browser: bool = True) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Launch Emo Voice Assistant Desktop App")
+    parser = argparse.ArgumentParser(description="Launch PIPPO AI Voice Assistant Desktop App")
     parser.add_argument(
         "--url",
         default=DEFAULT_URL,

@@ -16,6 +16,7 @@ import uvicorn
 import app_launcher
 import bridge
 import db
+import personas
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
@@ -53,6 +54,10 @@ class WebsiteOpenRequest(BaseModel):
 
 class MediaControlRequest(BaseModel):
     action: str = Field(..., pattern="^(play_pause|pause|resume|play|next|previous|volume_up|volume_down|mute)$")
+
+
+class PersonaRequest(BaseModel):
+    persona_id: str = Field(..., min_length=1, max_length=40)
 
 
 def create_app(
@@ -149,7 +154,7 @@ def create_app(
             state["loop"] = None
 
     app = FastAPI(
-        title="Emo Voice Assistant API",
+        title="PIPPO AI Voice Assistant API",
         version="2.0.0",
         lifespan=lifespan,
     )
@@ -285,6 +290,21 @@ def create_app(
         ctrl = _require_controller()
         new_session_id = await asyncio.to_thread(ctrl.reset_memory)
         return {"ok": True, "session_id": new_session_id}
+
+    @app.get("/api/personas")
+    def get_personas() -> dict[str, Any]:
+        ctrl = state["controller"]
+        active = ctrl.persona_id if ctrl is not None else personas.DEFAULT_PERSONA_ID
+        return {"active": active, "items": personas.list_personas_public()}
+
+    @app.post("/api/persona")
+    async def switch_persona(req: PersonaRequest) -> dict[str, Any]:
+        ctrl = _require_controller()
+        try:
+            res = await asyncio.to_thread(ctrl.set_persona, req.persona_id)
+            return {"ok": True, **res}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.patch("/api/turns/{turn_id}")
     def patch_turn(turn_id: int, req: TurnPatchRequest) -> dict[str, Any]:
@@ -445,7 +465,7 @@ def create_app(
         def root_placeholder() -> str:
             return (
                 "<html><body style='font-family:sans-serif;background:#111;color:#eee;padding:24px'>"
-                "<h2>Emo Voice Assistant Backend Running</h2>"
+                "<h2>PIPPO AI Voice Assistant Backend Running</h2>"
                 "<p>API docs: <a style='color:#6cf' href='/docs'>/docs</a> | "
                 "Status: <a style='color:#6cf' href='/api/status'>/api/status</a> | "
                 "Turns: <a style='color:#6cf' href='/api/turns'>/api/turns</a></p>"

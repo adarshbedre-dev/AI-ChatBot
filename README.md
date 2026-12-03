@@ -1,27 +1,59 @@
-# Emo AI Voice Assistant (Arduino Uno + Python + FastAPI)
+# PIPPO — AI Voice Assistant & Companion (Arduino Uno + FastAPI + Desktop App)
 
-An expressive desktop AI voice assistant powered by an **Arduino Uno**, a **`0.96"` monochrome I2C OLED (`128x64`)**, **Groq Whisper**, **Google Gemini**, **`edge-tts`**, and a **FastAPI + SQLite** backend with cross-session memory.
+**PIPPO** (*Paragon of Inescapable Pain, Pyres & Omega*) is a hardware-accelerated desktop AI voice companion powered by an **Arduino Uno**, a **`0.96"` monochrome I2C OLED (`128x64`)**, **Groq Whisper**, **Google Gemini**, **`edge-tts`**, and a **FastAPI + SQLite** backend with live WebSocket streaming, **Master Adarsh secret-code verification**, **desktop app/media control**, and **6 switchable character personalities** with custom voices, UI themes, and matching OLED faces.
 
 ---
 
-## Features
+## Architecture Pipeline
 
-- **Emo-Inspired OLED Face ([arduino_voice_bot.ino](arduino_voice_bot/arduino_voice_bot.ino)):**
-  - Animated rounded-square eyes (`fillRoundRect`) with natural idle blinking & glances.
-  - Smooth ease-out slide transitions: eyes slide up during `LISTENING` and `SPEAKING`, and slide down to center with animated thinking brows/dots during `THINKING`.
-  - Zero dynamic `String` heap allocations so it runs safely within the Arduino Uno's `2 KB` SRAM.
-- **Voice-Synced Live Subtitles ([bridge.py](bridge.py)):**
-  - Streams word-by-word `WordBoundary` timestamps from `edge-tts` (or `started-word` from `pyttsx3`) so the OLED scrolls a `4`-line subtitle trail in sync with speech.
-- **Cute EMO Voice + Offline Fallback:**
-  - Defaults to `edge-tts` (`en-US-AnaNeural`, `TTS_PITCH=+12Hz`, `TTS_RATE=+8%`) decoded via `ffmpeg` and played through `sounddevice`.
-  - Automatically falls back to offline `pyttsx3` (`Microsoft Zira` with SAPI5 pitch/rate tuning) if offline or `ffmpeg` is unavailable.
-- **Quota-Resilient Multi-Model LLM Chain:**
-  - Primary: `gemini-3.5-flash-lite` with automatic fallback across `gemini-flash-latest`, `gemini-3.5-flash`, and `gemini-3.6-flash`, and instant fallback to Groq (`openai/gpt-oss-20b`, `qwen/qwen3.8-27b`) on `404`/`429`/`503`/`504` errors while preserving conversation history.
-- **Persistent SQLite Memory ([db.py](db.py)):**
-  - Stores all `sessions` and `turns` in `assistant.db` (WAL mode) with starring, tags, notes, keyword search, and JSON/CSV export.
-  - Hydrates the last `MEMORY_TURNS` (`6`) turns on startup and searches older/starred turns for relevant facts across restarts.
-- **FastAPI + WebSocket Server ([server.py](server.py)):**
-  - Runs the Arduino bridge in a background thread alongside REST endpoints and `WS /ws/live` for real-time status and transcript updates.
+```mermaid
+flowchart LR
+    HW["Arduino Uno (D2 Button + 0.96&quot; OLED)"] <-->|"115200 baud Serial"| Bridge["bridge.py (Controller & Audio)"]
+    Daemon["pippo_daemon.py (1-Tap Wake)"] -->|"Launches on D2 tap"| Launcher["launch_app.py (Edge/Chrome --app)"]
+    Bridge -->|"16 kHz WAV"| STT["Groq Whisper (whisper-large-v3-turbo)"]
+    STT --> Router["Prompt Router (voice_auth.py + personas.py)"]
+    Router --> LLM["Google Gemini + Groq Fallback"]
+    LLM -->|"PIPPO Master Mode Only"| Tools["app_launcher.py (Apps, Web, Media Keys)"]
+    Bridge --> TTS["Edge-TTS (WordBoundary) / SAPI5 -> PCM"]
+    TTS -->|"32-byte synced subtitle chunks"| HW
+    Server["server.py (FastAPI + /ws/live)"] <--> Bridge
+    Server <--> UI["Desktop App (static/index.html, app.js, styles.css)"]
+    Server <--> DB["db.py (SQLite WAL - assistant.db)"]
+```
+
+---
+
+## Key Features
+
+### 1. Expressive Hardware & Desktop OLED Eyes ([arduino_voice_bot.ino](arduino_voice_bot/arduino_voice_bot.ino))
+- Animated rounded eyes (`Adafruit_SSD1306`) with natural blinking, glancing, sleepy `Zzz`, one-eye `PEEK`, grumpy `DISTURBED` wiggle, listening equalizer bars, thinking brows/dots, `ACTION|` confirmation smiles, and chunked `4`-line live subtitles synced to speech.
+- Ultra-lean static C buffers (`806` bytes dynamic RAM / `39%` on ATmega328P) for flicker-free, crash-free Uno performance.
+
+### 2. Switchable Character Personalities & Custom Voices ([personas.py](personas.py))
+Starts every launch cleanly on **Main PIPPO**, while letting you switch characters seamlessly via **Desktop UI chips** or **voice/text commands** (e.g. *"Switch to girlfriend mode"*, *"Activate tsundere"*, *"Be my best friend"*, *"Go back to main Pippo"*):
+
+| Character | Personality | Edge-TTS Voice (SAPI5 Fallback) | Desktop UI Theme & OLED Face | Scope |
+|---|---|---|---|---|
+| **Main PIPPO** (`pippo`) | Original PIPPO (Guest savage / Master Adarsh respectful) | `en-US-AnaNeural`, `+12Hz`, `+8%` (`zira`) | User's saved theme (`Cyber`, `Emerald`, `Sunset`, `Sakura`, `Light`) + classic eyes | **Full Master Mode + Apps/Media** |
+| **Girlfriend** (`girlfriend`) | Sweet, affectionate & lovey-dovey | `en-US-EmmaMultilingualNeural`, `+8Hz`, `+2%` (`zira`) | **Blush Pink** + floating CSS hearts + heart OLED eyes | Conversational only |
+| **Tsundere** (`tsundere`) | Sharp outside, secretly caring | `en-US-AriaNeural`, `+14Hz`, `+10%` (`zira`) | **Crimson Berry** + angled brows & cheek blush | Conversational only |
+| **Best Friend** (`bro`) | Chill, funny, loyal guy bestie | `en-US-AndrewMultilingualNeural`, `-2Hz`, `+6%` (`david`) | **Electric Cobalt** + shades/sunglasses eyes | Conversational only |
+| **Mature** (`mature`) | Calm, poised & grounded adult confidant | `en-US-AvaNeural`, `-4Hz`, `-4%` (`david`) | **Champagne Obsidian** + calm half-lidded eyes | Conversational only |
+| **Rel. Coach** (`coach`) | Empathetic dating & relationship strategist | `en-US-AndrewNeural`, `0Hz`, `-2%` (`david`) | **Lavender Coral** + warm sparkle OLED eyes | Conversational only |
+
+### 3. Master Adarsh Code Auth & Guest Isolation ([voice_auth.py](voice_auth.py))
+- **Guest Mode (default on startup, reset & idle sleep):** Keeps PIPPO's sharp, witty, slightly savage attitude, hides/isolates prior Master memory, labels chats `GUEST`, and **locks** desktop app/website/media execution. Attempts to enable Master mode without the code are rejected in character.
+- **Verified Master Mode (`MASTER_CODE=1234`):** Saying or typing `"1234"` (or `"one two three four"`) masks the code as `[verified]` in UI/DB/OLED logs, unlocks `open_app`, `open_website`, and `media_control`, transitions PIPPO to a genuinely respectful **Master Adarsh** persona, and gently fades the UI into a royal-amber gradient (`Master Adarsh` badge).
+- **Voice Termination:** Saying *"Terminate the master mode"* (or *"Switch back to guest mode"*) immediately wipes Master RAM history, re-locks tools, and returns to Guest mode.
+
+### 4. Standalone Desktop App & Instant Windows Launcher ([app_launcher.py](app_launcher.py), [launch_app.py](launch_app.py))
+- **Clean Assistant Workspace:** Centered large animated eyes, collapsible ChatGPT-style history sidebar (`☰`), compact `1–2` chat scrollable feed, browser `MediaRecorder` mic button, and `Ctrl+C` terminal teardown that cleanly shuts down the server and closes the isolated desktop app window tree.
+- **Dedicated `Apps & Media` Tab:** Instant Windows launching for Spotify, Chrome, Edge, VS Code, WhatsApp, Calculator, Notepad, File Explorer, Terminal, Settings, Paint, and Camera (`URI` / `shell:AppsFolder` AUMID), website/Google/YouTube launch, and zero-lag Win32 hardware media & volume keys (`user32.keybd_event`).
+
+### 5. Quota-Resilient Multi-Model AI & Synced Speech ([bridge.py](bridge.py))
+- **STT:** Groq Whisper (`whisper-large-v3-turbo`).
+- **LLM Chain:** Google Gemini (`gemini-3.5-flash-lite` -> `gemini-flash-latest` -> `gemini-3.5-flash` -> `gemini-3.6-flash`) with automatic Groq failover (`openai/gpt-oss-20b`, `qwen/qwen3.8-27b`).
+- **TTS:** Microsoft `edge-tts` (`WordBoundary` timing + `ffmpeg` `24 kHz` PCM playback via `sounddevice`) with automatic offline `pyttsx3` SAPI5 fallback.
 
 ---
 
@@ -30,11 +62,11 @@ An expressive desktop AI voice assistant powered by an **Arduino Uno**, a **`0.9
 | Component | Wiring / Notes |
 |---|---|
 | **Controller** | Arduino Uno over USB Serial (`115200` baud, auto-detected) |
-| **0.96" OLED (`0x3C`)** | `SDA -> A4`, `SCL -> A5`, `VCC -> 5V/3.3V`, `GND -> GND` |
-| **Push-to-Talk Button** | `D2` with external `10kΩ` pull-up resistor to `5V` and `100µF` capacitor to `GND` (`releaseCooldown = 700 ms`, `pressDebounce = 30 ms`) |
+| **0.96" OLED (`0x3C`)** | `SDA -> A4`, `SCL -> A5`, `VCC -> 5V/3.3V`, `GND -> GND` (`100 kHz` I2C) |
+| **Push-to-Talk Button** | `D2` (`INPUT_PULLUP`) with external `10kΩ` pull-up resistor to `5V` and `100µF` capacitor to `GND` |
 | **Audio** | Laptop/Host microphone & speakers (`sounddevice`) |
 
-> **Arduino Libraries Required:** `Wire`, `Adafruit_GFX`, and `Adafruit_SSD1306`.
+> **Arduino Libraries Required:** `Wire`, `Adafruit_GFX`, `Adafruit_SSD1306`.
 
 ---
 
@@ -46,66 +78,59 @@ An expressive desktop AI voice assistant powered by an **Arduino Uno**, a **`0.9
    .\.venv\Scripts\Activate.ps1
    pip install -r requirements.txt
    ```
-   *(Ensure `ffmpeg` is installed and on your `PATH` for `edge-tts` playback; otherwise it falls back to `pyttsx3`.)*
+   *(Ensure `ffmpeg` is installed on your `PATH` for `edge-tts` neural audio decoding; otherwise PIPPO automatically falls back to offline SAPI5.)*
 
 2. **Configure environment variables:**
    ```powershell
    Copy-Item .env.example .env
    ```
-   Edit `.env` and add your keys:
+   Set your API keys and optional overrides in `.env`:
    ```env
    GROQ_API_KEY=your_groq_api_key_here
    GEMINI_API_KEY=your_gemini_api_key_here
+   MASTER_CODE=1234
    ```
-   Optional overrides in [.env.example](.env.example) include `ARDUINO_PORT`, `GEMINI_MODEL`, `GROQ_FALLBACK_MODELS`, `MEMORY_TURNS`, `TTS_ENGINE`, `TTS_VOICE`, `TTS_PITCH`, `TTS_RATE`, `SERVER_HOST`, and `SERVER_PORT`.
+   Optional settings in [.env.example](.env.example) include `ARDUINO_PORT`, `BOT_NAME`, `BOT_FULL_NAME`, `USER_TITLE`, `CREATOR_NAME`, `BOT_PERSONALITY`, `IDLE_TIMEOUT_SECONDS`, `MEMORY_TURNS`, `TTS_ENGINE`, `TTS_VOICE`, `TTS_PITCH`, `TTS_RATE`, `SERVER_HOST`, and `SERVER_PORT`.
 
-3. **Upload Arduino sketch:**
-   Open [arduino_voice_bot/arduino_voice_bot.ino](arduino_voice_bot/arduino_voice_bot.ino) in Arduino IDE, select **Arduino Uno** and its COM port, click **Upload**, and close the Serial Monitor before starting Python.
+3. **Flash the Arduino sketch:**
+   Upload [arduino_voice_bot/arduino_voice_bot.ino](arduino_voice_bot/arduino_voice_bot.ino) via Arduino IDE or `arduino-cli` (`arduino:avr:uno`), and close Serial Monitor before starting Python.
 
 ---
 
 ## Usage
 
-### Launch Desktop App (Recommended)
+### Launch PIPPO Desktop App (Recommended)
 ```powershell
 python launch_app.py
 ```
-Automatically starts [server.py](server.py) (if not already running locally) and opens the minimal **PIPPO** dashboard in a standalone desktop window. To connect to a Raspberry Pi 3 on your network later:
-```powershell
-python launch_app.py --url http://raspberrypi.local:8000
-```
+Starts [server.py](server.py) and opens the **PIPPO** dashboard in an isolated Edge/Chrome `--app` window. Pressing `Ctrl+C` cleanly stops the server, puts Arduino to sleep, and closes the desktop window.
 
-### One-Tap Auto-Wake Daemon (Hands-Free Button Start)
+### One-Tap Hardware Wake Daemon
 ```powershell
 python pippo_daemon.py --install-startup
 ```
-Installs a silent `pythonw.exe` background launcher in Windows Startup (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\PippoWakeDaemon.vbs`) so no manual terminal is needed. While idle, PIPPO sleeps (`z Z`). One tap on `D2` makes PIPPO peek with one eye, launches [launch_app.py](launch_app.py), keeps PIPPO sleeping during boot (or grumpily disturbed if pressed again), and wakes PIPPO once the Desktop App opens. After 4 minutes of inactivity (`IDLE_TIMEOUT_SECONDS=240`), PIPPO automatically goes back to sleep. Remove the startup script anytime with `python pippo_daemon.py --remove-startup`.
+Adds a silent `pythonw.exe` background listener (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\PippoWakeDaemon.vbs`). While idle, PIPPO sleeps (`z Z`) on the OLED; tapping `D2` wakes the desktop app automatically and returns PIPPO to sleep after `IDLE_TIMEOUT_SECONDS` (`240s`). Remove anytime with `python pippo_daemon.py --remove-startup`.
 
-### Run Full Server + Arduino Bridge
+### Run Server or Standalone CLI Directly
 ```powershell
-python server.py
-```
-Starts both the Arduino hardware bridge and the FastAPI server on `http://localhost:8000` (UI at `/`, API docs at `/docs`, live WebSocket at `/ws/live`). Set `RUN_BRIDGE=0` to run the API server without serial hardware.
-
-### Run Standalone Bridge CLI
-```powershell
-python bridge.py                  # Start voice assistant loop
-python bridge.py --list-voices    # Show local SAPI5 & edge-tts voice options
-python bridge.py --preview-voice  # Hear a sample with current voice settings
-python bridge.py --history        # Print the last 10 saved turns from SQLite
-python bridge.py --fresh          # Start without loading prior turns into RAM
+python server.py                  # FastAPI + Arduino bridge (set RUN_BRIDGE=0 for UI/API only)
+python bridge.py                  # Terminal voice bridge only
+python bridge.py --list-voices    # Inspect SAPI5 & Edge-TTS voices
+python bridge.py --preview-voice  # Preview active TTS voice
+python bridge.py --history        # Print last 10 turns from assistant.db
+python bridge.py --fresh          # Start without loading previous memory
 ```
 
-### API Endpoints ([server.py](server.py))
-- `GET /api/health` — Server health & active DB path
-- `GET /api/status` — Live bot state, Arduino port, and active models
-- `GET /api/turns` — Search (`?q=`), filter (`?starred=true`, `?source=voice|desktop`), and paginate (`?limit=&offset=`)
-- `POST /api/ask` — Send a text prompt (`{"prompt": "...", "speak": true}`)
-- `POST /api/chat/reset` — Clear in-RAM chat window without deleting SQLite logs
-- `PATCH /api/turns/{id}` — Star, tag, or add notes to a saved turn
-- `DELETE /api/turns/{id}` — Delete a turn
-- `GET /api/export?format=json|csv` — Export stored history
-- `WS /ws/live` — Real-time `status`, `turn`, `turn_updated`, and `turn_deleted` stream
+### API & WebSocket Endpoints ([server.py](server.py))
+- `GET /api/health` & `GET /api/status` — Health, active persona, Master lock status, port, and models
+- `GET /api/settings` & `PATCH /api/settings` — Read/update bot identity & personality
+- `GET /api/personas` & `POST /api/persona` — List and switch active character (`pippo`, `girlfriend`, `tsundere`, `bro`, `mature`, `coach`)
+- `POST /api/ask` & `POST /api/voice` — Send desktop text or WebM voice recordings
+- `GET /api/sessions` & `POST /api/chat/reset` — List chat sessions or start a fresh context (re-locks Master mode)
+- `GET /api/turns`, `PATCH /api/turns/{id}`, `DELETE /api/turns/{id}`, `GET /api/export?format=json|csv` — Search, star, tag, annotate, and export SQLite history
+- `GET /api/apps`, `POST /api/apps/open`, `POST /api/apps/url`, `POST /api/media/control` — Launcher & hardware media controls
+- `POST /api/ui_ready` & `POST /api/shutdown` — Lifecycle synchronization & clean shutdown
+- `WS /ws/live` — Live stream for `status`, `subtitle`, `persona`, `owner_verified`, `action`, `turn`, `memory_reset`, `sleep`, and `shutdown`
 
 ---
 
@@ -114,28 +139,36 @@ python bridge.py --fresh          # Start without loading prior turns into RAM
 ```text
 voice-assistant/
 ├── arduino_voice_bot/
-│   └── arduino_voice_bot.ino   # Uno firmware (Emo eyes, D2 cooldown, 0x3C OLED)
+│   └── arduino_voice_bot.ino   # Uno firmware (OLED animations, 6 persona faces, D2 cooldown)
 ├── static/
-│   ├── index.html              # Minimal Emo Companion Dashboard UI
-│   ├── styles.css              # Dark OLED theme & CSS Emo eye animations
-│   └── app.js                  # Live WebSocket client, search, tags/notes & export
+│   ├── index.html              # PIPPO Desktop App UI (Assistant & Apps tabs)
+│   ├── styles.css              # 10 UI themes, floating hearts & CSS OLED eye animations
+│   └── app.js                  # WebSocket client, character bar, sidebar, mic & search
 ├── tests/
-│   ├── test_milestone1.py      # SQLite CRUD & controller unit tests
-│   ├── test_milestone2.py      # Memory recall, REST API & WebSocket tests
-│   └── test_milestone3.py      # Static dashboard serving & launcher tests
-├── bridge.py                   # Serial bridge, STT, LLM fallback, TTS & word sync
-├── db.py                       # SQLite persistence & cross-session memory queries
-├── launch_app.py               # Standalone Desktop App window launcher
+│   ├── test_milestone1.py      # SQLite CRUD & controller tests
+│   ├── test_milestone2.py      # Memory recall, REST API & WebSocket lifecycle tests
+│   ├── test_milestone3.py      # Static UI serving, identity settings & launcher tests
+│   ├── test_milestone4.py      # Idle sleep & 1-tap wake daemon tests
+│   ├── test_app_launcher.py    # App launcher, Master auth, termination & Ctrl+C tests
+│   └── test_personas.py        # 6 personas, voice switching, dynamic TTS & tool isolation tests
+├── app_launcher.py             # Windows app, website & Win32 media/volume controller
+├── bridge.py                   # Serial bridge, STT, Gemini/Groq fallback, TTS & word sync
+├── db.py                       # SQLite persistence (WAL mode) & cross-session recall
+├── launch_app.py               # Standalone Desktop App window launcher & clean teardown
+├── personas.py                 # Switchable character definitions, voices, themes & commands
+├── pippo_daemon.py             # Background D2 1-tap wake daemon & Windows Startup helper
 ├── server.py                   # FastAPI + WebSocket backend
+├── voice_auth.py               # Secret-code masking, Master unlock/termination matchers
 ├── requirements.txt            # Python dependencies
-├── .env.example                # Environment variable template
+├── .env.example                # Configuration template
 └── .gitignore
 ```
 
 ---
 
-## Running Tests
+## Running Tests & Verification
 
 ```powershell
 python -m unittest discover -s tests -v
+node --check static/app.js
 ```
