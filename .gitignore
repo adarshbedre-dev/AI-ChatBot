@@ -1,9 +1,10 @@
 # Secrets
 .env
 
-# Generated audio capture & local database
+# Generated audio capture, local database & speaker voiceprint
 temp_input.wav
 *.wav
+*.npz
 *.db
 *.db-wal
 *.db-shm

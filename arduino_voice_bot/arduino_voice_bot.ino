@@ -29,7 +29,8 @@ enum PersonaFace : uint8_t {
   FACE_TSUNDERE = 2,
   FACE_BRO = 3,
   FACE_MATURE = 4,
-  FACE_COACH = 5
+  FACE_COACH = 5,
+  FACE_EXAM = 6
 };
 
 BotState currentState = STATE_SLEEP;
@@ -304,6 +305,10 @@ void drawEmoFrame() {
       display.drawFastVLine(116, 8, 9, SSD1306_WHITE);
       display.fillRoundRect(57 + dx, 52, 14, 5, 2, SSD1306_WHITE);
       display.fillRect(57 + dx, 51, 14, 2, SSD1306_BLACK);
+    } else if (personaFace == FACE_EXAM) {
+      // Friendly attentive evaluation smile + bright pupils feel
+      display.fillRoundRect(57 + dx, 52, 14, 5, 2, SSD1306_WHITE);
+      display.fillRect(57 + dx, 51, 14, 2, SSD1306_BLACK);
     }
   } else if (curSlide >= 65 && (currentState == STATE_LISTENING || currentState == STATE_SPEAKING)) {
     if (personaFace == FACE_GIRLFRIEND) {
@@ -471,7 +476,7 @@ void handleSerialCommand(char* line) {
     transitionTo(STATE_ACTION, msg);
   } else if (strcmp(status, "PERSONA") == 0) {
     int p = atoi(msg);
-    if (p >= 0 && p <= 5) {
+    if (p >= 0 && p <= 6) {
       personaFace = (PersonaFace)p;
       needsRedraw = true;
     }

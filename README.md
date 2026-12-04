@@ -35,10 +35,10 @@ Starts every launch cleanly on **Main PIPPO**, while letting you switch characte
 | Character | Personality | Edge-TTS Voice (SAPI5 Fallback) | Desktop UI Theme & OLED Face | Scope |
 |---|---|---|---|---|
 | **Main PIPPO** (`pippo`) | Original PIPPO (Guest savage / Master Adarsh respectful) | `en-US-AnaNeural`, `+12Hz`, `+8%` (`zira`) | User's saved theme (`Cyber`, `Emerald`, `Sunset`, `Sakura`, `Light`) + classic eyes | **Full Master Mode + Apps/Media** |
-| **Girlfriend** (`girlfriend`) | Sweet, affectionate & lovey-dovey | `en-US-EmmaMultilingualNeural`, `+8Hz`, `+2%` (`zira`) | **Blush Pink** + floating CSS hearts + heart OLED eyes | Conversational only |
+| **Girlfriend** (`girlfriend`) | Teen sweetheart, deeply in love & concise | `en-US-JennyNeural`, `+20Hz`, `+4%` (`zira`) | **Blush Pink** + floating CSS hearts + heart OLED eyes | Conversational only |
 | **Tsundere** (`tsundere`) | Sharp outside, secretly caring | `en-US-AriaNeural`, `+14Hz`, `+10%` (`zira`) | **Crimson Berry** + angled brows & cheek blush | Conversational only |
 | **Best Friend** (`bro`) | Chill, funny, loyal guy bestie | `en-US-AndrewMultilingualNeural`, `-2Hz`, `+6%` (`david`) | **Electric Cobalt** + shades/sunglasses eyes | Conversational only |
-| **Mature** (`mature`) | Calm, poised & grounded adult confidant | `en-US-AvaNeural`, `-4Hz`, `-4%` (`david`) | **Champagne Obsidian** + calm half-lidded eyes | Conversational only |
+| **Mature** (`mature`) | Deep-voiced, calm & grounded adult confidant | `en-US-ChristopherNeural`, `-14Hz`, `-6%` (`david`) | **Champagne Obsidian** + calm half-lidded eyes | Conversational only |
 | **Rel. Coach** (`coach`) | Empathetic dating & relationship strategist | `en-US-AndrewNeural`, `0Hz`, `-2%` (`david`) | **Lavender Coral** + warm sparkle OLED eyes | Conversational only |
 
 ### 3. Master Adarsh Code Auth & Guest Isolation ([voice_auth.py](voice_auth.py))

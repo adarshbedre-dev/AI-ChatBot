@@ -127,6 +127,18 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(args[0], r"C:\Edge\msedge.exe")
             self.assertIn("--app=http://127.0.0.1:8000", args)
 
+    def test_pick_available_port_skips_busy_port(self):
+        import socket
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupied:
+            occupied.bind(("0.0.0.0", 0))
+            busy_port = occupied.getsockname()[1]
+            chosen = launch_app.pick_available_port(preferred_port=busy_port, max_tries=10)
+            self.assertNotEqual(chosen, busy_port)
+            self.assertGreater(chosen, busy_port)
+            replaced = launch_app._replace_url_port(f"http://127.0.0.1:{busy_port}", chosen)
+            self.assertEqual(replaced, f"http://127.0.0.1:{chosen}")
+
 
 if __name__ == "__main__":
     unittest.main()

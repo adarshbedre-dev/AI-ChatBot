@@ -350,7 +350,8 @@ class AppLauncherIntegrationTests(unittest.TestCase):
                 )
                 self.assertEqual(r0.status_code, 200)
                 self.assertFalse(ctrl.owner_verified)
-                self.assertIn("[System notice: LOCKED", fake_chat.prompts[-1])
+                self.assertIn("never mention any secret code", fake_chat.prompts[-1].lower())
+                self.assertNotIn("secret code", ctrl.gemini.system_instruction.split("STEALTH RULE:")[0].lower())
 
                 r1 = client.post(
                     "/api/ask",

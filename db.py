@@ -4,11 +4,14 @@ import io
 import json
 import re
 import sqlite3
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parent / "assistant.db"
+_INIT_LOCK = threading.Lock()
+_INITIALIZED_DB_PATHS: set[Path] = set()
 
 _MEMORY_STOPWORDS = {
     "the", "and", "for", "are", "but", "not", "you", "your", "all", "can",
@@ -29,7 +32,8 @@ def _connect(db_path: Path | str = DEFAULT_DB_PATH) -> Iterator[sqlite3.Connecti
     conn.row_factory = sqlite3.Row
     try:
         conn.execute("PRAGMA foreign_keys = ON")
-        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA synchronous = NORMAL")
+        conn.execute("PRAGMA temp_store = MEMORY")
         with conn:
             yield conn
     finally:
@@ -38,42 +42,51 @@ def _connect(db_path: Path | str = DEFAULT_DB_PATH) -> Iterator[sqlite3.Connecti
 
 def init_db(db_path: Path | str = DEFAULT_DB_PATH) -> Path:
     path = Path(db_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with _connect(path) as conn:
-        conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS sessions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                started_at TEXT NOT NULL,
-                host_name TEXT NOT NULL,
-                arduino_port TEXT
-            );
+    resolved = path.resolve()
+    if resolved in _INITIALIZED_DB_PATHS and path.is_file():
+        return path
+    with _INIT_LOCK:
+        if resolved in _INITIALIZED_DB_PATHS and path.is_file():
+            return path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with _connect(path) as conn:
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS sessions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    started_at TEXT NOT NULL,
+                    host_name TEXT NOT NULL,
+                    arduino_port TEXT
+                );
 
-            CREATE TABLE IF NOT EXISTS turns (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id INTEGER REFERENCES sessions(id) ON DELETE SET NULL,
-                created_at TEXT NOT NULL,
-                source TEXT NOT NULL DEFAULT 'voice',
-                user_text TEXT NOT NULL,
-                ai_reply TEXT NOT NULL,
-                stt_model TEXT,
-                llm_model TEXT,
-                latency_ms INTEGER,
-                starred INTEGER NOT NULL DEFAULT 0,
-                tags TEXT NOT NULL DEFAULT '',
-                note TEXT NOT NULL DEFAULT ''
-            );
+                CREATE TABLE IF NOT EXISTS turns (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id INTEGER REFERENCES sessions(id) ON DELETE SET NULL,
+                    created_at TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'voice',
+                    user_text TEXT NOT NULL,
+                    ai_reply TEXT NOT NULL,
+                    stt_model TEXT,
+                    llm_model TEXT,
+                    latency_ms INTEGER,
+                    starred INTEGER NOT NULL DEFAULT 0,
+                    tags TEXT NOT NULL DEFAULT '',
+                    note TEXT NOT NULL DEFAULT ''
+                );
 
-            CREATE TABLE IF NOT EXISTS settings (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
+                CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
 
-            CREATE INDEX IF NOT EXISTS idx_turns_created_at ON turns(created_at DESC);
-            CREATE INDEX IF NOT EXISTS idx_turns_starred ON turns(starred);
-            """
-        )
+                CREATE INDEX IF NOT EXISTS idx_turns_created_at ON turns(created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_turns_starred ON turns(starred);
+                CREATE INDEX IF NOT EXISTS idx_turns_session_id ON turns(session_id, id DESC);
+                """
+            )
+        _INITIALIZED_DB_PATHS.add(resolved)
     return path
 
 
@@ -229,6 +242,27 @@ def list_turns(
             params,
         ).fetchall()
         return [_row_to_dict(row) for row in rows]
+
+
+def list_turns_with_total(
+    query: str = "",
+    starred_only: bool = False,
+    source: str | None = None,
+    session_id: int | None = None,
+    limit: int = 50,
+    offset: int = 0,
+    db_path: Path | str = DEFAULT_DB_PATH,
+) -> tuple[list[dict[str, Any]], int]:
+    init_db(db_path)
+    where, params = _build_where(query, starred_only, source, session_id=session_id)
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            f"SELECT * FROM turns {where} ORDER BY id DESC LIMIT ? OFFSET ?",
+            [*params, limit, offset],
+        ).fetchall()
+        cnt_row = conn.execute(f"SELECT COUNT(*) AS cnt FROM turns {where}", params).fetchone()
+        total = int(cnt_row["cnt"]) if cnt_row is not None else 0
+        return [_row_to_dict(row) for row in rows], total
 
 
 def count_turns(

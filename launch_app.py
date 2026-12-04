@@ -2,11 +2,12 @@ import argparse
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import time
 from urllib.error import URLError
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlunparse
 from urllib.request import Request, urlopen
 import webbrowser
 
@@ -46,6 +47,39 @@ def _is_local_url(base_url: str) -> bool:
     return host in {"127.0.0.1", "localhost", "0.0.0.0"}
 
 
+def _is_port_available(port: int, host: str = "0.0.0.0") -> bool:
+    """Return True only if we can bind exclusively to `(host, port)` right now."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            try:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            except OSError:
+                pass
+        try:
+            sock.bind((host, port))
+            return True
+        except OSError:
+            return False
+
+
+def pick_available_port(preferred_port: int = 8000, max_tries: int = 25) -> int:
+    """Return `preferred_port` if bindable, otherwise the next free local TCP port."""
+    bind_host = os.getenv("SERVER_HOST", "0.0.0.0").strip() or "0.0.0.0"
+    for candidate in range(preferred_port, preferred_port + max_tries):
+        if _is_port_available(candidate, bind_host):
+            return candidate
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind((bind_host, 0))
+        return int(sock.getsockname()[1])
+
+
+def _replace_url_port(base_url: str, port: int) -> str:
+    parsed = urlparse(base_url)
+    host = parsed.hostname or "127.0.0.1"
+    netloc = f"{host}:{port}"
+    return urlunparse(parsed._replace(netloc=netloc)).rstrip("/")
+
+
 def find_app_browser() -> str | None:
     candidates = [
         shutil.which("msedge"),
@@ -74,6 +108,7 @@ def open_desktop_window(url: str) -> subprocess.Popen | None:
                 f"--app={url}",
                 "--window-size=1140,760",
                 f"--user-data-dir={profile_dir}",
+                "--disk-cache-size=1",
                 "--no-first-run",
                 "--no-default-browser-check",
             ],
@@ -119,9 +154,19 @@ def launch(url: str = DEFAULT_URL, *, open_browser: bool = True) -> None:
             if not _is_local_url(target):
                 print(f"Remote bot server at {target} is unreachable; opening UI anyway.")
             else:
+                parsed = urlparse(target)
+                preferred_port = parsed.port or (443 if parsed.scheme == "https" else 8000)
+                chosen_port = pick_available_port(preferred_port)
+                if chosen_port != preferred_port:
+                    target = _replace_url_port(target, chosen_port)
+                    print(
+                        f"Port {preferred_port} is currently in use; starting PIPPO on port {chosen_port}...",
+                        flush=True,
+                    )
                 print(f"Starting local PIPPO server at {target}...", flush=True)
                 env = os.environ.copy()
                 env["PIPPO_WAIT_FOR_UI"] = "1" if open_browser else "0"
+                env["SERVER_PORT"] = str(chosen_port)
                 server_proc = subprocess.Popen(
                     [sys.executable, str(BASE_DIR / "server.py")],
                     cwd=str(BASE_DIR),
@@ -143,8 +188,19 @@ def launch(url: str = DEFAULT_URL, *, open_browser: bool = True) -> None:
             app_proc = open_desktop_window(target)
 
         if server_proc is not None:
-            print("PIPPO Desktop App running. Press Ctrl+C in this terminal to close PIPPO & stop the server.", flush=True)
-            server_proc.wait()
+            print(
+                "PIPPO Desktop App running. Close the window or press Ctrl+C to stop PIPPO.",
+                flush=True,
+            )
+            app_started_at = time.monotonic()
+            while server_proc.poll() is None:
+                if app_proc is not None and app_proc.poll() is not None:
+                    # Only auto-stop server if the launched browser owned its own window
+                    if time.monotonic() - app_started_at >= 1.5:
+                        print("PIPPO Desktop window closed; stopping local server...", flush=True)
+                        break
+                    app_proc = None
+                time.sleep(0.35)
     except KeyboardInterrupt:
         print("\nStopping PIPPO server & closing desktop window...", flush=True)
     finally:

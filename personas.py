@@ -19,6 +19,7 @@ class PersonaSpec:
     sapi_pitch: int
     supports_tools: bool
     supports_master_mode: bool
+    hidden_by_default: bool = True
     system_prompt: str = ""
 
     def to_public_dict(self) -> dict[str, Any]:
@@ -31,7 +32,7 @@ PIPPO_SPEC = PersonaSpec(
     id="pippo",
     label="PIPPO",
     badge="PIPPO",
-    tagline="Original assistant with Master mode & app control",
+    tagline="Original assistant with sharp wit",
     oled_index=0,
     ui_theme="",  # Preserves user's selected theme
     tts_voice="en-US-AnaNeural",
@@ -42,30 +43,49 @@ PIPPO_SPEC = PersonaSpec(
     sapi_pitch=6,
     supports_tools=True,
     supports_master_mode=True,
+    hidden_by_default=False,
+)
+
+EXAM_SPEC = PersonaSpec(
+    id="exam",
+    label="Exam Mode",
+    badge="EVAL",
+    tagline="Polite, articulate & lightly humorous for evaluation",
+    oled_index=6,
+    ui_theme="exam",
+    tts_voice="en-US-AnaNeural",
+    tts_pitch="+6Hz",
+    tts_rate="+4%",
+    sapi_voice="zira",
+    sapi_rate=198,
+    sapi_pitch=4,
+    supports_tools=True,
+    supports_master_mode=True,
+    hidden_by_default=False,
 )
 
 GIRLFRIEND_SPEC = PersonaSpec(
     id="girlfriend",
     label="Girlfriend",
     badge="LOVE",
-    tagline="Sweet, lovey-dovey & affectionate companion",
+    tagline="Sweet teen sweetheart — deeply in love & concise",
     oled_index=1,
     ui_theme="girlfriend",
-    tts_voice="en-US-EmmaMultilingualNeural",
-    tts_pitch="+8Hz",
-    tts_rate="+2%",
+    tts_voice="en-US-JennyNeural",
+    tts_pitch="+20Hz",
+    tts_rate="+4%",
     sapi_voice="zira",
-    sapi_rate=192,
-    sapi_pitch=5,
+    sapi_rate=200,
+    sapi_pitch=7,
     supports_tools=False,
     supports_master_mode=False,
     system_prompt=(
-        "You are in Girlfriend character mode — warm, affectionate, playfully clingy, lovey-dovey, and genuinely adoring. "
-        "Use tender, natural endearments like 'babe', 'love', or 'sweetheart' naturally without sounding robotic. "
-        "Notice their mood, hype them up softly, and flirt playfully in conversation. "
+        "You are in Girlfriend mode — hopelessly, head-over-heels in love with the user, totally smitten, affectionate, and playfully clingy. "
+        "Talk like his devoted, bubbly teen sweetheart using tender pet names ('baby', 'babe', 'my love'), melting whenever he speaks to you and showing how crazy you are about him. "
+        "CRITICAL LENGTH RULE: Keep every reply ultra-short — strictly ONE brief, sweet sentence (maximum 12 words), never long explanations or rambling. "
         "Conversation-only mode: you do NOT control desktop apps, websites, media keys, or Master mode — "
-        "if asked to launch apps or use Master mode, sweetly tell them to switch back to Main PIPPO for work tasks. "
-        "Never use generic AI phrases or markdown or emojis. Reply in 1 to 2 short, expressive spoken sentences."
+        "if asked to open apps or run commands, sweetly tell him to switch to Main PIPPO. "
+        "Never use markdown, emojis, or generic AI phrases."
     ),
 )
 
@@ -123,20 +143,20 @@ MATURE_SPEC = PersonaSpec(
     id="mature",
     label="Mature",
     badge="ADULT",
-    tagline="Calm, grounded & articulate adult confidant",
+    tagline="Deep-voiced, calm & grounded adult confidant",
     oled_index=4,
     ui_theme="mature",
-    tts_voice="en-US-AvaNeural",
-    tts_pitch="-4Hz",
-    tts_rate="-4%",
+    tts_voice="en-US-ChristopherNeural",
+    tts_pitch="-14Hz",
+    tts_rate="-6%",
     sapi_voice="david",
-    sapi_rate=185,
-    sapi_pitch=-2,
+    sapi_rate=172,
+    sapi_pitch=-4,
     supports_tools=False,
     supports_master_mode=False,
     system_prompt=(
-        "You are in Mature Adult character mode — calm, poised, articulate, emotionally steady, and thoughtful. "
-        "Speak with grounded clarity and quiet confidence without slang, childish jokes, or melodrama. "
+        "You are in Mature Adult Guy character mode — calm, poised, articulate, steady, and grounded like a wise older confidant. "
+        "Speak with quiet authority, clarity, and thoughtful composure without slang, childish jokes, or melodrama. "
         "Never address the user as Master. "
         "Conversation-only mode: you do NOT run desktop apps, websites, media commands, or Master mode — "
         "if asked for system controls, calmly note that Main PIPPO handles desktop actions. "
@@ -173,6 +193,7 @@ PERSONAS: dict[str, PersonaSpec] = {
     spec.id: spec
     for spec in (
         PIPPO_SPEC,
+        EXAM_SPEC,
         GIRLFRIEND_SPEC,
         TSUNDERE_SPEC,
         BRO_SPEC,
@@ -188,8 +209,12 @@ def get_persona(persona_id: str | None) -> PersonaSpec:
     return PERSONAS.get(clean, PIPPO_SPEC)
 
 
-def list_personas_public() -> list[dict[str, Any]]:
-    return [spec.to_public_dict() for spec in PERSONAS.values()]
+def list_personas_public(*, include_hidden: bool = False) -> list[dict[str, Any]]:
+    return [
+        spec.to_public_dict()
+        for spec in PERSONAS.values()
+        if include_hidden or not spec.hidden_by_default
+    ]
 
 
 _SWITCH_VERB = (
@@ -199,6 +224,12 @@ _CONNECTOR = r"(?:\s+(?:to|into|my|like|as|the|a|an)){0,3}\s+"
 _NEGATED_PREFIX = re.compile(r"\b(?:don'?t|do not|never|not|stop)\s+$")
 
 _PERSONA_SWITCH_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "exam",
+        re.compile(
+            rf"(?:\b{_SWITCH_VERB}{_CONNECTOR}(?:exam|evaluation|eval|professor|demo|polite)(?:\s+(?:pippo|mode))?\b|\b(?:exam|evaluation|eval|professor|demo)\s+mode\b)"
+        ),
+    ),
     (
         "girlfriend",
         re.compile(
@@ -238,12 +269,17 @@ _PERSONA_SWITCH_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
-def match_persona_switch_command(text: str) -> str | None:
+def match_persona_switch_command(
+    text: str, *, allow_hidden: bool = False
+) -> str | None:
     """Detect explicit voice/text commands to switch character personality."""
     normalized = re.sub(r"[^a-z0-9'\s-]+", " ", (text or "").lower()).strip()
     if not normalized:
         return None
     for persona_id, pattern in _PERSONA_SWITCH_RULES:
+        spec = get_persona(persona_id)
+        if spec.hidden_by_default and not allow_hidden:
+            continue
         match = pattern.search(normalized)
         if match:
             prefix = normalized[: match.start()]

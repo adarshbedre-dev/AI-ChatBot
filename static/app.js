@@ -8,6 +8,7 @@ const VALID_THEMES = new Set([
   "sunset",
   "sakura",
   "paper",
+  "exam",
   "girlfriend",
   "tsundere",
   "bro",
@@ -20,6 +21,7 @@ const state = {
   theme: "cyber",
   manualTheme: "cyber",
   persona: "pippo",
+  extraPersonasUnlocked: false,
   personaMeta: null,
   sidebarOpen: true,
   activeView: "assistant",
@@ -67,17 +69,7 @@ const el = {
   emoSubtitle: document.getElementById("emo-subtitle"),
   statePill: document.getElementById("state-pill"),
   stateDetail: document.getElementById("state-detail"),
-  telePort: document.getElementById("tele-port"),
-  teleModel: document.getElementById("tele-model"),
-  teleVoice: document.getElementById("tele-voice"),
-  toggleHostBtn: document.getElementById("toggle-host-btn"),
-  currentHostLabel: document.getElementById("current-host-label"),
-  hostForm: document.getElementById("host-form"),
-  hostInput: document.getElementById("host-input"),
-  hostResetBtn: document.getElementById("host-reset-btn"),
   newChatBtn: document.getElementById("new-chat-btn"),
-  exportJsonBtn: document.getElementById("export-json-btn"),
-  exportCsvBtn: document.getElementById("export-csv-btn"),
   searchInput: document.getElementById("search-input"),
   filterPills: Array.from(document.querySelectorAll(".filter-pill")),
   sessionsList: document.getElementById("sessions-list"),
@@ -92,6 +84,7 @@ const el = {
   sendBtn: document.getElementById("send-btn"),
   themeChips: Array.from(document.querySelectorAll(".theme-chip")),
   personaChips: Array.from(document.querySelectorAll(".persona-chip")),
+  extraPersonaChips: Array.from(document.querySelectorAll(".extra-persona")),
   viewTabs: Array.from(document.querySelectorAll(".view-tab")),
   assistantView: document.getElementById("assistant-view"),
   appsView: document.getElementById("apps-view"),
@@ -141,6 +134,26 @@ function applyTheme(name, { persist = true } = {}) {
   }
 }
 
+function applyExtraPersonasUnlocked(unlocked) {
+  const show = Boolean(unlocked);
+  if (state.extraPersonasUnlocked === show) return;
+  state.extraPersonasUnlocked = show;
+  for (const chip of el.extraPersonaChips) {
+    chip.classList.toggle("hidden", !show);
+  }
+}
+
+function updatePromptPlaceholder(personaObj = state.personaMeta) {
+  if (!el.promptInput) return;
+  if (state.persona === "exam") {
+    el.promptInput.placeholder = `Ask ${state.botName} (Evaluation Mode)...`;
+  } else if (state.persona !== "pippo" && personaObj && personaObj.label) {
+    el.promptInput.placeholder = `Chat with ${personaObj.label} (say 'Back to Pippo' to switch back)...`;
+  } else {
+    el.promptInput.placeholder = `Ask ${state.botName} anything (or say 'Open Spotify', 'Open Chrome')...`;
+  }
+}
+
 function applyPersona(personaObj, { notify = false } = {}) {
   if (!personaObj || !personaObj.id) return;
   const prevId = state.persona;
@@ -162,24 +175,23 @@ function applyPersona(personaObj, { notify = false } = {}) {
     applyTheme(state.manualTheme || "cyber", { persist: false });
   }
 
-  if (nextId !== "pippo") {
-    state.ownerVerified = false;
+  const supportsMaster = nextId === "pippo" || nextId === "exam";
+  if (!supportsMaster) {
     document.documentElement.setAttribute("data-master", "false");
     if (el.authPill) {
       el.authPill.classList.remove("is-master");
       el.authPill.textContent = `${personaObj.label} · Chat`;
-      el.authPill.title = "Conversational character mode (switch to PIPPO for apps/Master mode)";
+      el.authPill.title = "Conversational character mode";
     }
-    el.promptInput.placeholder = `Chat with ${personaObj.label} (say 'Back to Pippo' for apps)...`;
   } else {
     applyOwnerVerified(state.ownerVerified, state.identity.creator_name || "");
-    el.promptInput.placeholder = `Ask ${state.botName} anything (or say 'Open Spotify', 'Open Chrome')...`;
   }
+  updatePromptPlaceholder(personaObj);
 
   if (prevId !== nextId) {
     renderFeed();
     if (notify) {
-      showToast(`Character switched to ${personaObj.label}`);
+      showToast(`Switched to ${personaObj.label}`);
     }
   }
 }
@@ -193,10 +205,16 @@ async function selectPersona(personaId) {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "Could not switch character");
+    if (data.extra_personas_unlocked !== undefined) {
+      applyExtraPersonasUnlocked(data.extra_personas_unlocked);
+    }
     if (data.persona) {
       applyPersona(data.persona, { notify: true });
     }
-    if (data.owner_verified !== undefined && state.persona === "pippo") {
+    if (
+      data.owner_verified !== undefined &&
+      (state.persona === "pippo" || state.persona === "exam")
+    ) {
       applyOwnerVerified(data.owner_verified);
     }
   } catch (err) {
@@ -225,16 +243,6 @@ function switchView(viewName) {
   }
 }
 
-function updateHostUi() {
-  if (!state.baseUrl) {
-    el.currentHostLabel.textContent = "local";
-    el.hostInput.value = "";
-  } else {
-    el.currentHostLabel.textContent = state.baseUrl.replace(/^https?:\/\//i, "");
-    el.hostInput.value = state.baseUrl;
-  }
-}
-
 function setWsBadge(live, label) {
   el.wsBadge.classList.toggle("is-live", live);
   el.wsBadge.classList.toggle("is-offline", !live);
@@ -248,8 +256,8 @@ function formatMasterLabel(creatorName) {
 }
 
 function applyOwnerVerified(verified, creatorName = "") {
-  if (state.persona !== "pippo") {
-    state.ownerVerified = false;
+  const supportsMaster = state.persona === "pippo" || state.persona === "exam";
+  if (!supportsMaster) {
     document.documentElement.setAttribute("data-master", "false");
     return;
   }
@@ -260,16 +268,24 @@ function applyOwnerVerified(verified, creatorName = "") {
   const masterLabel = formatMasterLabel(creatorName);
   if (el.authPill) {
     el.authPill.classList.toggle("is-master", next);
-    el.authPill.textContent = next ? masterLabel : "Guest";
+    el.authPill.textContent = next
+      ? state.persona === "exam"
+        ? `Eval · ${masterLabel}`
+        : masterLabel
+      : state.persona === "exam"
+        ? "Eval Mode"
+        : "Guest";
     el.authPill.title = next
-      ? `Verified as ${masterLabel} (apps & respectful mode active)`
-      : "Guest mode — say your secret code to unlock Master mode";
+      ? `Verified as ${masterLabel}`
+      : state.persona === "exam"
+        ? "Academic Evaluation Mode"
+        : "Standard assistant mode";
   }
   if (!wasVerified && next) {
     showToast(`${masterLabel} verified`);
     renderFeed();
   } else if (wasVerified && !next) {
-    showToast("Master mode terminated — switched to Guest");
+    showToast("Switched to standard mode");
     renderFeed();
   }
 }
@@ -286,12 +302,12 @@ function applyIdentity(data) {
   };
   el.brandTitle.textContent = state.botName;
   document.title = `${state.botName} — Voice Assistant`;
-  el.promptInput.placeholder = `Ask ${state.botName} anything (or say 'Open Spotify', 'Open Chrome')...`;
+  updatePromptPlaceholder();
   if (data.bot_full_name) {
     el.brandTitle.title = data.bot_full_name;
   }
-  if (el.authPill && state.ownerVerified) {
-    el.authPill.textContent = formatMasterLabel(state.identity.creator_name);
+  if (state.persona === "pippo" || state.persona === "exam") {
+    applyOwnerVerified(state.ownerVerified, state.identity.creator_name || "");
   }
 }
 
@@ -310,17 +326,11 @@ function applyStatus(payload) {
   if (payload.detail !== undefined) {
     el.stateDetail.textContent = payload.detail || (raw === "READY" ? "Hold button to speak" : raw);
   }
-  if (payload.port !== undefined) {
-    el.telePort.textContent = payload.port || "Not connected";
-  }
-  if (payload.llm_model) {
-    el.teleModel.textContent = payload.llm_model;
-  }
-  if (payload.tts_voice) {
-    el.teleVoice.textContent = payload.tts_voice;
-  }
   if (payload.bot_name || payload.user_title) {
     applyIdentity(payload);
+  }
+  if (payload.extra_personas_unlocked !== undefined) {
+    applyExtraPersonasUnlocked(payload.extra_personas_unlocked);
   }
   if (payload.persona) {
     applyPersona(payload.persona);
@@ -472,12 +482,12 @@ function renderFeed() {
     const card = createEl("article", `turn-card${turn.starred ? " is-starred" : ""}`);
 
     const userRow = createEl("div", "turn-user");
-    const userRoleLabel =
-      state.persona === "pippo"
-        ? state.ownerVerified
-          ? state.userTitle || "Master"
-          : "Guest"
-        : "You";
+    const isPippoFamily = state.persona === "pippo" || state.persona === "exam";
+    const userRoleLabel = isPippoFamily
+      ? state.ownerVerified
+        ? state.userTitle || "Master"
+        : "Guest"
+      : "You";
     userRow.appendChild(createEl("span", "turn-tag-role", userRoleLabel));
     userRow.appendChild(createEl("span", "", turn.user_text));
     card.appendChild(userRow);
@@ -632,6 +642,14 @@ async function sendMediaKey(action) {
   }
 }
 
+let sessionFetchTimer = null;
+function scheduleFetchSessions() {
+  clearTimeout(sessionFetchTimer);
+  sessionFetchTimer = setTimeout(() => {
+    fetchSessions();
+  }, 120);
+}
+
 async function fetchSessions() {
   try {
     const res = await fetch(apiUrl("/api/sessions?limit=30"));
@@ -772,14 +790,18 @@ function connectWebSocket() {
     } else if (msg.type === "turn" || msg.type === "turn_updated") {
       if (msg.turn) {
         upsertTurn(msg.turn);
-        fetchSessions();
+        scheduleFetchSessions();
       }
     } else if (msg.type === "turn_deleted") {
       state.turns = state.turns.filter((t) => t.id !== msg.id);
       state.total = Math.max(0, state.total - 1);
       renderFeed();
-      fetchSessions();
+      scheduleFetchSessions();
     } else if (msg.type === "memory_reset") {
+      applyExtraPersonasUnlocked(Boolean(msg.extra_personas_unlocked));
+      if (msg.persona) {
+        applyPersona(msg.persona);
+      }
       if (msg.owner_verified !== undefined) {
         applyOwnerVerified(msg.owner_verified);
       } else {
@@ -795,10 +817,20 @@ function connectWebSocket() {
       }
       showToast("Fresh chat context started");
     } else if (msg.type === "owner_verified") {
+      if (msg.extra_personas_unlocked !== undefined) {
+        applyExtraPersonasUnlocked(msg.extra_personas_unlocked);
+      }
       applyOwnerVerified(msg.owner_verified, msg.creator_name || "");
+    } else if (msg.type === "persona_visibility") {
+      const unlocked = Boolean(msg.extra_personas_unlocked);
+      applyExtraPersonasUnlocked(unlocked);
+      if (unlocked) showToast("Other personalities unlocked");
     } else if (msg.type === "persona" && msg.persona) {
+      if (msg.extra_personas_unlocked !== undefined) {
+        applyExtraPersonasUnlocked(msg.extra_personas_unlocked);
+      }
       applyPersona(msg.persona, { notify: true });
-      if (msg.owner_verified !== undefined && msg.persona.id === "pippo") {
+      if (msg.owner_verified !== undefined && (msg.persona.id === "pippo" || msg.persona.id === "exam")) {
         applyOwnerVerified(msg.owner_verified, msg.creator_name || "");
       }
     } else if (msg.type === "shutdown") {
@@ -820,6 +852,7 @@ function connectWebSocket() {
     } else if (msg.type === "action" && msg.summary) {
       showToast(msg.summary);
     } else if (msg.type === "sleep") {
+      applyExtraPersonasUnlocked(Boolean(msg.extra_personas_unlocked));
       applyOwnerVerified(Boolean(msg.owner_verified));
       applyStatus({ status: "OFFLINE", detail: "Sleeping (inactive)" });
       showToast("PIPPO went to sleep after inactivity");
@@ -859,7 +892,7 @@ async function sendPromptText(prompt) {
     el.promptInput.value = "";
     if (data.turn) {
       upsertTurn(data.turn);
-      fetchSessions();
+      scheduleFetchSessions();
     }
   } catch (err) {
     showToast(err.message || "Failed to reach PIPPO");
@@ -910,8 +943,9 @@ async function toggleBrowserMic() {
         applyStatus({ status: "READY", detail: "Recording too short" });
         return;
       }
+      el.promptInput.disabled = true;
       el.sendBtn.disabled = true;
-      el.sendBtn.textContent = "Listening...";
+      el.sendBtn.textContent = "Thinking...";
       try {
         const res = await fetch(
           apiUrl(`/api/voice?speak=${el.speakCheckbox.checked ? "true" : "false"}`),
@@ -925,11 +959,12 @@ async function toggleBrowserMic() {
         if (!res.ok) throw new Error(data.detail || "Voice request failed");
         if (data.turn) {
           upsertTurn(data.turn);
-          fetchSessions();
+          scheduleFetchSessions();
         }
       } catch (err) {
         showToast(err.message || "Could not process voice");
       } finally {
+        el.promptInput.disabled = false;
         el.sendBtn.disabled = false;
         el.sendBtn.textContent = "Send";
       }
@@ -1028,16 +1063,6 @@ if (el.sidebarCollapseBtn) {
   el.sidebarCollapseBtn.addEventListener("click", () => applySidebar(false));
 }
 
-function triggerExport(fmt) {
-  const params = new URLSearchParams({ format: fmt });
-  if (state.query) params.set("q", state.query);
-  if (state.filter === "starred") params.set("starred", "true");
-  window.open(apiUrl(`/api/export?${params.toString()}`), "_blank");
-}
-
-el.exportJsonBtn.addEventListener("click", () => triggerExport("json"));
-el.exportCsvBtn.addEventListener("click", () => triggerExport("csv"));
-
 el.toggleIdentityBtn.addEventListener("click", async () => {
   const willOpen = el.identityForm.classList.contains("hidden");
   if (willOpen) {
@@ -1085,54 +1110,22 @@ el.identityForm.addEventListener("submit", async (e) => {
   }
 });
 
-el.toggleHostBtn.addEventListener("click", () => {
-  el.hostForm.classList.toggle("hidden");
-});
-
-el.hostForm.addEventListener("submit", (e) => {
-  e.preventDefault();
-  const next = el.hostInput.value.trim().replace(/\/+$/, "");
-  state.baseUrl = next;
-  if (next) localStorage.setItem(STORAGE_KEY, next);
-  else localStorage.removeItem(STORAGE_KEY);
-  updateHostUi();
-  el.hostForm.classList.add("hidden");
-  fetchStatus();
-  fetchApps();
-  fetchSessions();
-  fetchTurns();
-  connectWebSocket();
-  showToast(next ? `Connected to ${next}` : "Switched to local server");
-});
-
-el.hostResetBtn.addEventListener("click", () => {
-  state.baseUrl = "";
-  localStorage.removeItem(STORAGE_KEY);
-  updateHostUi();
-  el.hostForm.classList.add("hidden");
-  fetchStatus();
-  fetchApps();
-  fetchSessions();
-  fetchTurns();
-  connectWebSocket();
-  showToast("Switched to local server");
-});
-
 async function init() {
   state.baseUrl = localStorage.getItem(STORAGE_KEY) || "";
   const savedTheme = localStorage.getItem(THEME_KEY) || "cyber";
   state.manualTheme = MANUAL_THEMES.has(savedTheme) ? savedTheme : "cyber";
   applyTheme(state.manualTheme, { persist: false });
+  applyExtraPersonasUnlocked(false);
   applyOwnerVerified(false);
   const savedSidebar = localStorage.getItem(SIDEBAR_KEY);
   applySidebar(savedSidebar === null ? true : savedSidebar === "1");
   switchView("assistant");
-  updateHostUi();
-  await fetchStatus();
-  fetchApps();
-  fetchSessions();
-  fetchTurns();
   connectWebSocket();
+  await Promise.allSettled([
+    fetchStatus().then(() => fetchTurns()),
+    fetchApps(),
+    fetchSessions(),
+  ]);
 }
 
 init();

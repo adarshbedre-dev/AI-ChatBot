@@ -49,11 +49,9 @@ def check_and_mask_master_code(text: str, secret_code: str = "1234") -> tuple[bo
     compact_digits = re.sub(r"[\s,.-]+", "", raw)
     normalized_words = _spoken_words_to_digits(raw)
 
-    # Match exact digit sequence as standalone digits, spaced digits ("1 2 3 4"), or spoken words
     digit_pattern = r"\s*[,.-]*\s*".join(re.escape(ch) for ch in clean_code)
     regex_digits = re.compile(rf"(?<!\d){digit_pattern}(?!\d)", re.IGNORECASE)
 
-    word_parts = []
     reverse_words = {
         "0": "(?:0|zero|oh)",
         "1": "(?:1|one)",
@@ -66,8 +64,7 @@ def check_and_mask_master_code(text: str, secret_code: str = "1234") -> tuple[bo
         "8": "(?:8|eight)",
         "9": "(?:9|nine)",
     }
-    for ch in clean_code:
-        word_parts.append(reverse_words.get(ch, re.escape(ch)))
+    word_parts = [reverse_words.get(ch, re.escape(ch)) for ch in clean_code]
     word_sep = r"[\s,.-]+"
     regex_words = re.compile(rf"\b{word_sep.join(word_parts)}\b", re.IGNORECASE)
 
@@ -126,3 +123,31 @@ def is_enable_master_without_code(text: str) -> bool:
     if not normalized or is_terminate_master_command(normalized):
         return False
     return any(pattern.search(normalized) for pattern in _ENABLE_MASTER_PATTERNS)
+
+
+_OPEN_PERSONAS_PATTERNS = (
+    re.compile(
+        r"\b(?:open|show|unlock|reveal|enable|display|unhide|bring\s+up)\s+(?:the\s+)?(?:other|all|more|extra|hidden)?\s*(?:personalities|characters|personas|modes)\b"
+    ),
+)
+_HIDE_PERSONAS_PATTERNS = (
+    re.compile(
+        r"\b(?:hide|close|lock|remove)\s+(?:the\s+)?(?:other|extra|all)?\s*(?:personalities|characters|personas)\b"
+    ),
+)
+
+
+def is_open_extra_personas_command(text: str) -> bool:
+    """Return True when Master Adarsh asks to reveal the hidden character modes."""
+    normalized = re.sub(r"[^a-z0-9'\s]+", " ", (text or "").lower()).strip()
+    if not normalized:
+        return False
+    return any(p.search(normalized) for p in _OPEN_PERSONAS_PATTERNS)
+
+
+def is_hide_extra_personas_command(text: str) -> bool:
+    """Return True when Master Adarsh asks to hide the extra character modes again."""
+    normalized = re.sub(r"[^a-z0-9'\s]+", " ", (text or "").lower()).strip()
+    if not normalized:
+        return False
+    return any(p.search(normalized) for p in _HIDE_PERSONAS_PATTERNS)

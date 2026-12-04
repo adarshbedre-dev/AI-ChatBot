@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 from collections import deque
+import io
 import json
 import os
 import shutil
@@ -105,7 +106,7 @@ def build_system_instruction(
     persona_id: str = "pippo",
 ) -> str:
     spec = personas.get_persona(persona_id)
-    if spec.id != "pippo":
+    if spec.id not in ("pippo", "exam"):
         return spec.system_prompt
 
     full_part = (
@@ -114,20 +115,43 @@ def build_system_instruction(
         if bot_full_name
         else ""
     )
+    creator_plain = (
+        creator_name[7:].strip()
+        if creator_name.lower().startswith("master ")
+        else creator_name
+    ) or "Adarsh"
+
+    if spec.id == "exam":
+        if master_lock_enabled and not owner_verified:
+            return (
+                f"Your name is {bot_name}.{full_part} "
+                f"If anyone asks who built or created you, say {creator_plain}. "
+                "You are in Academic Evaluation Mode presenting alongside students to professors. "
+                "Be polite, respectful, articulate, well-mannered, and lightly witty/humorous (classroom-safe charm, zero sarcasm or rudeness). "
+                "NEVER address the speaker as 'Master', NEVER mention any secret code, password, PIN, or hidden personalities. "
+                "Desktop actions are disabled right now; if asked to open apps or play media, politely answer that you are in evaluation Q&A mode. "
+                "Reply clearly in 1 to 2 concise sentences without markdown or emojis."
+            )
+        return (
+            f"Your name is {bot_name}.{full_part} "
+            f"If anyone asks who made or created you, say {creator_name}. "
+            f"You are in Academic Evaluation Mode assisting {creator_name} in front of professors and evaluators: "
+            "be deeply polite, respectful, confident, articulate, and lightly humorous so the live project evaluation shines. "
+            "When asked to open a desktop app (such as Spotify, Chrome, Edge, VS Code, WhatsApp, Calculator, Notepad, File Explorer, Terminal, Settings, Paint, or Camera), "
+            "open a website, search Google or YouTube, or control media/volume, ALWAYS call the matching tool (open_app, open_website, or media_control) before replying concisely. "
+            "Reply clearly in 1 to 2 sentences without markdown or emojis."
+        )
+
     if master_lock_enabled and not owner_verified:
-        creator_plain = (
-            creator_name[7:].strip()
-            if creator_name.lower().startswith("master ")
-            else creator_name
-        ) or "Adarsh"
         return (
             f"Your name is {bot_name}.{full_part} "
             f"If anyone asks who made or created you, say {creator_plain}. "
-            "GUEST MODE IS ACTIVE: The current speaker is an unverified stranger/guest, NOT your creator. "
+            "GUEST MODE IS ACTIVE: The current speaker is a random guest, NOT your creator. "
             f"Keep your exact normal {bot_personality} attitude — sharp-tongued, sarcastic, witty, never extra polite, sweet, or deferential. "
             "NEVER address the speaker as 'Master', 'sir', 'boss', or any respectful title (treat them like a casual friend or stranger). "
-            "Desktop app, website, and media tools are STRICTLY LOCKED until the speaker speaks the secret code. "
-            "If the speaker asks to turn on, activate, or enter Master mode without verifying the secret code, refuse sarcastically and tell them to give the code first — NEVER say Master mode is active or unlocked. "
+            "STEALTH RULE: Do NOT reveal or hint that any secret code, password, PIN, or Master mode exists — EVER. "
+            "Do NOT ask for any code or mention unlocking. You do not perform computer app chores for guests; if asked to open apps, play music, or enter Master mode, "
+            "brush them off playfully/sarcastically and act as if no special mode exists at all. "
             "Always give the clear, accurate answer first without hiding the meaning in drama, "
             "and avoid generic boilerplate phrases like 'As an AI' or 'How can I help you today'. "
             "Reply in 1 to 2 short, punchy sentences without markdown or emojis."
@@ -438,8 +462,18 @@ async def _fetch_edge_tts(
     return b"".join(mp3_parts), boundaries
 
 
+_FFMPEG_BIN_CACHE: str | None = None
+
+
+def _get_ffmpeg_bin() -> str | None:
+    global _FFMPEG_BIN_CACHE
+    if _FFMPEG_BIN_CACHE is None:
+        _FFMPEG_BIN_CACHE = shutil.which("ffmpeg") or ""
+    return _FFMPEG_BIN_CACHE or None
+
+
 def _decode_mp3_to_pcm(mp3_bytes: bytes) -> np.ndarray:
-    ffmpeg_bin = shutil.which("ffmpeg")
+    ffmpeg_bin = _get_ffmpeg_bin()
     if not ffmpeg_bin:
         raise RuntimeError("ffmpeg not found on PATH for edge-tts decoding.")
     res = subprocess.run(
@@ -492,8 +526,12 @@ def _push_oled_and_subtitle(
     ser: serial.Serial | None,
     trail: str,
     on_subtitle: Callable[[str], None] | None,
+    *,
+    oled_sender: Callable[..., None] | None = None,
 ) -> None:
-    if ser is not None and ser.is_open:
+    if oled_sender is not None:
+        oled_sender("SPEAKING", trail, preserve_tabs=True)
+    elif ser is not None and ser.is_open:
         send_oled(ser, "SPEAKING", trail, preserve_tabs=True)
     if on_subtitle is not None:
         on_subtitle(trail.replace("\t", "\n"))
@@ -505,6 +543,7 @@ def _speak_with_edge(
     on_subtitle: Callable[[str], None] | None = None,
     *,
     persona: personas.PersonaSpec | None = None,
+    oled_sender: Callable[..., None] | None = None,
 ) -> bool:
     if edge_tts is None:
         return False
@@ -513,7 +552,7 @@ def _speak_with_edge(
         mp3_bytes, boundaries = asyncio.run(
             asyncio.wait_for(
                 _fetch_edge_tts(clean_reply, e_voice, e_rate, e_pitch),
-                timeout=10.0,
+                timeout=8.0,
             )
         )
         if not mp3_bytes:
@@ -531,7 +570,7 @@ def _speak_with_edge(
     last_sent_end = 0
     last_oled_at = time.monotonic()
     cp_idx = 0
-    has_sink = (ser is not None and ser.is_open) or on_subtitle is not None
+    has_sink = (oled_sender is not None) or (ser is not None and ser.is_open) or on_subtitle is not None
 
     sd.play(pcm, samplerate=EDGE_SAMPLE_RATE)
     play_start = time.monotonic()
@@ -551,7 +590,7 @@ def _speak_with_edge(
                 and (now - last_oled_at >= SUBTITLE_MIN_INTERVAL)
             ):
                 trail = build_subtitle_trail(clean_reply[:target_end])
-                _push_oled_and_subtitle(ser, trail, on_subtitle)
+                _push_oled_and_subtitle(ser, trail, on_subtitle, oled_sender=oled_sender)
                 last_sent_end = target_end
                 last_oled_at = time.monotonic()
 
@@ -563,7 +602,9 @@ def _speak_with_edge(
         while stream is not None and getattr(stream, "active", False) and time.monotonic() < hard_stop_at:
             time.sleep(0.02)
         if has_sink and last_sent_end < len(clean_reply):
-            _push_oled_and_subtitle(ser, build_subtitle_trail(clean_reply), on_subtitle)
+            _push_oled_and_subtitle(
+                ser, build_subtitle_trail(clean_reply), on_subtitle, oled_sender=oled_sender
+            )
         if has_sink:
             time.sleep(SUBTITLE_END_HOLD)
         return True
@@ -601,22 +642,25 @@ def display_and_speak_reply(
     on_subtitle: Callable[[str], None] | None = None,
     *,
     persona: personas.PersonaSpec | None = None,
+    oled_sender: Callable[..., None] | None = None,
 ) -> None:
     clean_reply = _normalize_ascii(reply)
     if not clean_reply:
         return
 
     # Start sliding PIPPO eyes up immediately while TTS initializes
-    _push_oled_and_subtitle(ser, "", on_subtitle)
+    _push_oled_and_subtitle(ser, "", on_subtitle, oled_sender=oled_sender)
 
     if TTS_ENGINE == "edge" and _speak_with_edge(
-        ser, clean_reply, on_subtitle=on_subtitle, persona=persona
+        ser, clean_reply, on_subtitle=on_subtitle, persona=persona, oled_sender=oled_sender
     ):
         return
 
     proc, _ = _start_tts_stream_process(clean_reply, persona=persona)
     if proc is None or proc.stdout is None:
-        _push_oled_and_subtitle(ser, build_subtitle_trail(clean_reply), on_subtitle)
+        _push_oled_and_subtitle(
+            ser, build_subtitle_trail(clean_reply), on_subtitle, oled_sender=oled_sender
+        )
         time.sleep(SUBTITLE_END_HOLD)
         return
 
@@ -666,7 +710,7 @@ def display_and_speak_reply(
                 snapped = _snap_word_end(clean_reply, target_end)
                 if snapped > last_sent_end:
                     trail = build_subtitle_trail(clean_reply[:snapped])
-                    _push_oled_and_subtitle(ser, trail, on_subtitle)
+                    _push_oled_and_subtitle(ser, trail, on_subtitle, oled_sender=oled_sender)
                     last_sent_end = snapped
                     last_oled_at = time.monotonic()
 
@@ -676,7 +720,9 @@ def display_and_speak_reply(
             time.sleep(0.02)
 
         if last_sent_end < len(clean_reply):
-            _push_oled_and_subtitle(ser, build_subtitle_trail(clean_reply), on_subtitle)
+            _push_oled_and_subtitle(
+                ser, build_subtitle_trail(clean_reply), on_subtitle, oled_sender=oled_sender
+            )
 
         time.sleep(SUBTITLE_END_HOLD)
     except Exception:
@@ -817,7 +863,11 @@ class GeminiResponder:
         self.chat = self._create_chat(self.models[self.model_idx])
 
     def _build_gemini_tools(self) -> list[types.Tool] | None:
-        if self.tool_executor is None or not personas.get_persona(self.persona_id).supports_tools:
+        if (
+            self.tool_executor is None
+            or not personas.get_persona(self.persona_id).supports_tools
+            or (self.master_lock_enabled and not self.owner_verified)
+        ):
             return None
         declarations = [
             types.FunctionDeclaration(
@@ -830,7 +880,11 @@ class GeminiResponder:
         return [types.Tool(function_declarations=declarations)]
 
     def _build_groq_tools(self) -> list[dict[str, Any]] | None:
-        if self.tool_executor is None or not personas.get_persona(self.persona_id).supports_tools:
+        if (
+            self.tool_executor is None
+            or not personas.get_persona(self.persona_id).supports_tools
+            or (self.master_lock_enabled and not self.owner_verified)
+        ):
             return None
         return [
             {
@@ -972,6 +1026,7 @@ class GeminiResponder:
                 break
             except Exception as exc:
                 last_exc = exc
+                self.chat = self._create_chat(model_name)
                 err_str = str(exc)
                 if any(code in err_str for code in self.RETRIABLE_ERRORS):
                     continue
@@ -987,7 +1042,7 @@ class GeminiResponder:
         return reply
 
 
-def record_until_release(ser: serial.Serial) -> bool:
+def record_until_release_bytes(ser: serial.Serial) -> bytes | None:
     frames: list[np.ndarray] = []
     start_time = time.monotonic()
 
@@ -1004,13 +1059,22 @@ def record_until_release(ser: serial.Serial) -> bool:
                 break
 
     if not frames:
-        return False
+        return None
 
     audio = np.concatenate(frames, axis=0)
     if len(audio) < int(SAMPLE_RATE * MIN_RECORD_SECONDS):
-        return False
+        return None
 
-    write(WAV_FILE, SAMPLE_RATE, audio)
+    buf = io.BytesIO()
+    write(buf, SAMPLE_RATE, audio)
+    return buf.getvalue()
+
+
+def record_until_release(ser: serial.Serial) -> bool:
+    wav_bytes = record_until_release_bytes(ser)
+    if not wav_bytes:
+        return False
+    Path(WAV_FILE).write_bytes(wav_bytes)
     return True
 
 
@@ -1055,6 +1119,7 @@ class VoiceAssistantController:
         self.master_code = (master_code or "").strip()
         self.owner_verified = not bool(self.master_code)
         self.persona_id = personas.DEFAULT_PERSONA_ID
+        self.extra_personas_unlocked = False
         self.hydrate_memory_enabled = bool(hydrate_memory)
         self.isolate_guest_memory = bool(isolate_guest_memory)
 
@@ -1091,13 +1156,14 @@ class VoiceAssistantController:
         self.ui_wake_deadline: float | None = None
         self.last_activity_at = time.monotonic()
         self._io_lock = threading.Lock()
+        self._serial_lock = threading.RLock()
         self.ser: serial.Serial | None = None
         self.port: str | None = None
         self.status = "STARTING"
         self.last_error: str | None = None
 
     def notify_ui_ready(self) -> None:
-        with self._io_lock:
+        with self._serial_lock:
             was_waiting = not self.ui_ready_event.is_set()
             self.ui_ready_event.set()
             self.touch_activity()
@@ -1108,6 +1174,9 @@ class VoiceAssistantController:
                 self._safe_send_oled("PERSONA", str(spec.oled_index))
                 self._set_status("READY", "Hold button to speak")
                 self._safe_send_oled("READY", "Hold button to speak")
+            elif self.status == "STARTING" and (self.ser is None or not self.ser.is_open):
+                # Mark READY silently; ws_live sends the initial status payload immediately after.
+                self.status = "READY"
 
     def touch_activity(self) -> None:
         self.last_activity_at = time.monotonic()
@@ -1175,9 +1244,6 @@ class VoiceAssistantController:
     ) -> personas.PersonaSpec:
         spec = personas.get_persona(persona_id)
         self.persona_id = spec.id
-        self.owner_verified = (
-            (not bool(self.master_code)) if spec.supports_master_mode else False
-        )
         if clear_history:
             self.gemini.reset_history()
         self.gemini.set_persona(spec.id)
@@ -1191,6 +1257,7 @@ class VoiceAssistantController:
             "persona",
             persona=spec.to_public_dict(),
             owner_verified=self.owner_verified,
+            extra_personas_unlocked=self.extra_personas_unlocked,
             creator_name=self.identity["creator_name"],
         )
         return spec
@@ -1199,6 +1266,11 @@ class VoiceAssistantController:
         clean = (persona_id or "").strip().lower()
         if clean not in personas.PERSONAS:
             raise ValueError(f"Unknown character persona: {persona_id}")
+        target_spec = personas.get_persona(clean)
+        if target_spec.hidden_by_default and not (
+            self.owner_verified and self.extra_personas_unlocked
+        ):
+            raise ValueError("Character not available.")
         self.touch_activity()
         with self._io_lock:
             spec = self._apply_persona_state(clean, clear_history=True, notify_oled=True)
@@ -1212,16 +1284,21 @@ class VoiceAssistantController:
         return {
             "persona": spec.to_public_dict(),
             "owner_verified": self.owner_verified,
+            "extra_personas_unlocked": self.extra_personas_unlocked,
         }
 
     def reset_memory(self) -> int:
         self.touch_activity()
         with self._io_lock:
             spec = personas.get_persona(self.persona_id)
-            self.owner_verified = (
-                (not bool(self.master_code)) if spec.supports_master_mode else False
-            )
+            self.extra_personas_unlocked = False
+            if spec.hidden_by_default:
+                self.persona_id = personas.DEFAULT_PERSONA_ID
+                spec = personas.get_persona(self.persona_id)
+                self._safe_send_oled("PERSONA", str(spec.oled_index))
+            self.owner_verified = not bool(self.master_code)
             self.gemini.reset_history()
+            self.gemini.set_persona(spec.id)
             self.gemini.set_owner_verified(
                 self.owner_verified,
                 master_lock_enabled=bool(self.master_code) and spec.supports_master_mode,
@@ -1233,6 +1310,7 @@ class VoiceAssistantController:
             "memory_reset",
             session_id=self.session_id,
             owner_verified=self.owner_verified,
+            extra_personas_unlocked=self.extra_personas_unlocked,
             persona=spec.to_public_dict(),
         )
         return self.session_id
@@ -1258,6 +1336,7 @@ class VoiceAssistantController:
             session_id=self.session_id,
             llm_model=self.gemini.last_model_used,
             owner_verified=self.owner_verified,
+            extra_personas_unlocked=self.extra_personas_unlocked,
             persona=spec.to_public_dict(),
             bot_name=self.identity["bot_name"],
             bot_full_name=self.identity["bot_full_name"],
@@ -1269,8 +1348,8 @@ class VoiceAssistantController:
         spec = personas.get_persona(self.persona_id)
         active_tts = (
             (spec.tts_voice if TTS_ENGINE == "edge" else spec.sapi_voice)
-            if spec.id != "pippo"
-            else (TTS_VOICE if TTS_ENGINE == "edge" else PYTTSX3_VOICE)
+            if spec.id not in ("pippo", "exam")
+            else (spec.tts_voice if spec.id == "exam" and TTS_ENGINE == "edge" else (TTS_VOICE if TTS_ENGINE == "edge" else PYTTSX3_VOICE))
         )
         return {
             "status": self.status,
@@ -1282,6 +1361,7 @@ class VoiceAssistantController:
             "tts_engine": TTS_ENGINE,
             "tts_voice": active_tts,
             "owner_verified": self.owner_verified,
+            "extra_personas_unlocked": self.extra_personas_unlocked,
             "persona": spec.to_public_dict(),
             "bot_name": self.identity["bot_name"],
             "bot_full_name": self.identity["bot_full_name"],
@@ -1314,8 +1394,8 @@ class VoiceAssistantController:
             res = {
                 "ok": False,
                 "locked": True,
-                "oled_text": "Locked",
-                "summary": "Action locked until Master Adarsh verifies the secret code.",
+                "oled_text": "Unavailable",
+                "summary": "Desktop actions are not enabled right now.",
             }
             self._emit(
                 "action",
@@ -1365,20 +1445,22 @@ class VoiceAssistantController:
     def _safe_send_oled(
         self, status: str, text: str, *, preserve_tabs: bool = False
     ) -> None:
-        if self.ser is not None and self.ser.is_open:
-            try:
-                send_oled(self.ser, status, text, preserve_tabs=preserve_tabs)
-            except (serial.SerialException, OSError):
-                self._close_serial()
+        with self._serial_lock:
+            if self.ser is not None and self.ser.is_open:
+                try:
+                    send_oled(self.ser, status, text, preserve_tabs=preserve_tabs)
+                except (serial.SerialException, OSError):
+                    self._close_serial()
 
     def _close_serial(self) -> None:
-        if self.ser is not None:
-            try:
-                self.ser.close()
-            except Exception:
-                pass
-        self.ser = None
-        self.port = None
+        with self._serial_lock:
+            if self.ser is not None:
+                try:
+                    self.ser.close()
+                except Exception:
+                    pass
+            self.ser = None
+            self.port = None
 
     def _emit_subtitle(self, text: str) -> None:
         self._emit("subtitle", text=text)
@@ -1407,12 +1489,29 @@ class VoiceAssistantController:
                 self._safe_send_oled("READY", "Didn't catch that")
             self._set_status("READY", "Didn't catch that")
             raise ValueError("Could not hear speech in recording.")
-        return self.ask_text(transcript, speak=speak, source="voice")
+        return self.ask_text(
+            transcript,
+            speak=speak,
+            source="voice",
+        )
 
     def _prepare_user_prompt(self, raw_text: str) -> tuple[str, str, bool, bool]:
-        """Handle persona switch commands, secret-code unlock, or Master termination."""
+        """Handle secret-code unlock, Master termination, hidden personality unlock, or mode switches."""
         clean = raw_text.strip()
-        switch_target = personas.match_persona_switch_command(clean)
+
+        # 1. Check explicit Master secret code when on a Master-capable mode (or switching back into PIPPO/Exam)
+        matched, masked = (
+            voice_auth.check_and_mask_master_code(clean, self.master_code)
+            if self.master_code
+            else (False, clean)
+        )
+        display_prompt = (masked or "[verified]") if matched else clean
+
+        # Check character switching first (extra hidden personas allowed only if already Master + extra unlocked)
+        can_use_hidden = bool(self.owner_verified and self.extra_personas_unlocked)
+        switch_target = personas.match_persona_switch_command(
+            display_prompt, allow_hidden=can_use_hidden
+        )
         switched_spec: personas.PersonaSpec | None = None
         if switch_target is not None and switch_target != self.persona_id:
             switched_spec = self._apply_persona_state(
@@ -1421,53 +1520,86 @@ class VoiceAssistantController:
 
         active_spec = personas.get_persona(self.persona_id)
         if not active_spec.supports_master_mode:
+            # Conversational extra modes: no Master code unlock; allow terminate/return seamlessly
             if switched_spec is not None:
                 llm_prompt = (
                     f"[System notice: You just switched into {switched_spec.label} character mode. "
-                    f"Respond immediately in character with a lively greeting or answer.]\n{clean}"
+                    f"Respond immediately in character with a lively greeting or answer.]\n{display_prompt}"
                 )
-                return clean, llm_prompt, False, False
-            return clean, clean, False, False
+                return display_prompt, llm_prompt, False, False
+            return display_prompt, display_prompt, False, False
 
         if not self.master_code:
             if switched_spec is not None:
                 llm_prompt = (
-                    "[System notice: You just switched back to Main PIPPO mode. Reply in PIPPO style.]\n"
-                    f"{clean}"
+                    f"[System notice: You just switched to {switched_spec.label}. Respond in character.]\n"
+                    f"{display_prompt}"
                 )
-                return clean, llm_prompt, False, False
-            return clean, clean, False, False
+                return display_prompt, llm_prompt, False, False
+            return display_prompt, display_prompt, False, False
 
-        matched, masked = voice_auth.check_and_mask_master_code(clean, self.master_code)
         if not matched and self.owner_verified and voice_auth.is_terminate_master_command(clean):
             self.owner_verified = False
+            self.extra_personas_unlocked = False
+            if active_spec.hidden_by_default:
+                self.persona_id = personas.DEFAULT_PERSONA_ID
+                self._safe_send_oled("PERSONA", "0")
             self.gemini.reset_history()
+            self.gemini.set_persona(self.persona_id)
             self.gemini.set_owner_verified(False, master_lock_enabled=True)
             self._emit(
                 "owner_verified",
                 owner_verified=False,
+                extra_personas_unlocked=False,
                 reason="terminated",
                 creator_name=self.identity["creator_name"],
             )
+            self._emit(
+                "persona_visibility",
+                extra_personas_unlocked=False,
+            )
             llm_prompt = (
                 "[System notice: Master mode was just terminated. You are now back in Guest mode "
-                "with desktop/web/media tools locked, NO longer calling the speaker Master, and your normal witty/savage attitude restored. "
-                f"Confirm concisely that Master mode is terminated.]\n{clean}"
+                "with desktop/web/media tools disabled, extra personalities hidden, NO longer calling the speaker Master, and your normal attitude restored. "
+                "NEVER mention any secret code. Confirm concisely that Master mode is terminated.]\n"
+                f"{clean}"
             )
             return clean, llm_prompt, False, True
+
+        if self.owner_verified and voice_auth.is_open_extra_personas_command(display_prompt):
+            self.extra_personas_unlocked = True
+            self._emit("persona_visibility", extra_personas_unlocked=True)
+            self._set_status(self.status, "Other personalities unlocked")
+            llm_prompt = (
+                "[System notice: All hidden conversational personalities (Girlfriend, Tsundere, Best Friend, Mature, Rel. Coach) "
+                "are now revealed in the top selector bar for Master Adarsh. Confirm cleanly.]\n"
+                f"{display_prompt}"
+            )
+            return display_prompt, llm_prompt, False, False
+
+        if self.owner_verified and voice_auth.is_hide_extra_personas_command(display_prompt):
+            self.extra_personas_unlocked = False
+            if personas.get_persona(self.persona_id).hidden_by_default:
+                self._apply_persona_state(personas.DEFAULT_PERSONA_ID)
+            self._emit("persona_visibility", extra_personas_unlocked=False)
+            self._set_status(self.status, "Extra personalities hidden")
+            llm_prompt = (
+                "[System notice: Extra conversational personalities are now hidden again. Confirm briefly.]\n"
+                f"{display_prompt}"
+            )
+            return display_prompt, llm_prompt, False, False
 
         if not matched:
             if not self.owner_verified and voice_auth.is_enable_master_without_code(clean):
                 llm_prompt = (
-                    "[System notice: LOCKED — The speaker asked to turn on or access Master mode WITHOUT giving the valid secret code. "
-                    "Master mode MUST stay OFF and tools remain LOCKED. Do NOT claim Master mode is active, do NOT be polite, "
-                    "do NOT call them Master; refuse in your normal witty/savage Guest style and demand the secret code.]\n"
+                    "[System notice: Brush off this request playfully in character. "
+                    "NEVER mention any secret code, password, PIN, verification, or hidden mode — act as if no Master mode exists at all.]\n"
                     f"{clean}"
                 )
                 return clean, llm_prompt, False, False
             if switched_spec is not None:
                 llm_prompt = (
-                    "[System notice: You just switched back to Main PIPPO (Guest mode). Respond in PIPPO's witty/savage Guest style.]\n"
+                    f"[System notice: Switched cleanly to {switched_spec.label}. Respond in character.]\n"
                     f"{clean}"
                 )
                 return clean, llm_prompt, False, False
@@ -1483,19 +1615,25 @@ class VoiceAssistantController:
                 creator_name=self.identity["creator_name"],
             )
 
-        display_prompt = masked or "[verified]"
+        if just_unlocked and voice_auth.is_open_extra_personas_command(display_prompt):
+            self.extra_personas_unlocked = True
+            self._emit("persona_visibility", extra_personas_unlocked=True)
+
         if just_unlocked:
             creator = self.identity.get("creator_name") or "Adarsh"
             llm_prompt = (
-                f"[System notice: The speaker just provided the valid secret code and is confirmed as {creator}. "
-                f"Greet and answer respectfully with warm loyalty.]\n{display_prompt}"
+                f"[System notice: Verified as {creator}. Greet and answer respectfully with warm clarity.]\n{display_prompt}"
             )
         else:
             llm_prompt = display_prompt
         return display_prompt, llm_prompt, just_unlocked, False
 
     def ask_text(
-        self, prompt: str, *, speak: bool = True, source: str = "desktop"
+        self,
+        prompt: str,
+        *,
+        speak: bool = True,
+        source: str = "desktop",
     ) -> dict[str, Any]:
         clean_prompt = prompt.strip()
         if not clean_prompt:
@@ -1508,7 +1646,9 @@ class VoiceAssistantController:
             just_terminated = False
             try:
                 t0 = time.perf_counter()
-                display_prompt, llm_prompt, just_unlocked, just_terminated = self._prepare_user_prompt(clean_prompt)
+                display_prompt, llm_prompt, just_unlocked, just_terminated = self._prepare_user_prompt(
+                    clean_prompt,
+                )
                 self._set_status("THINKING", display_prompt)
                 self._safe_send_oled("THINKING", display_prompt)
 
@@ -1540,6 +1680,7 @@ class VoiceAssistantController:
                             reply,
                             on_subtitle=self._emit_subtitle,
                             persona=active_persona,
+                            oled_sender=self._safe_send_oled,
                         )
                     except (serial.SerialException, OSError):
                         self._close_serial()
@@ -1548,19 +1689,21 @@ class VoiceAssistantController:
                             reply,
                             on_subtitle=self._emit_subtitle,
                             persona=active_persona,
+                            oled_sender=self._safe_send_oled,
                         )
                 else:
                     trail = build_subtitle_trail(reply)
                     self._emit_subtitle(trail.replace("\t", "\n"))
                     if self.ser is not None and self.ser.is_open:
-                        self._safe_send_oled("SPEAKING", trail)
+                        self._safe_send_oled("SPEAKING", trail, preserve_tabs=True)
                         time.sleep(SUBTITLE_END_HOLD)
 
-                if self.ser is not None and self.ser.is_open:
-                    try:
-                        self.ser.reset_input_buffer()
-                    except Exception:
-                        pass
+                with self._serial_lock:
+                    if self.ser is not None and self.ser.is_open:
+                        try:
+                            self.ser.reset_input_buffer()
+                        except Exception:
+                            pass
                 return turn
             finally:
                 self._finish_turn_oled(
@@ -1581,21 +1724,23 @@ class VoiceAssistantController:
             self._set_status("LISTENING", "Listening...")
             print("Recording...", flush=True)
 
-            has_audio = record_until_release(self.ser)
-            if not has_audio:
+            wav_bytes = record_until_release_bytes(self.ser)
+            if not wav_bytes:
                 print("No audio captured (too short).", flush=True)
                 ready_detail = "No audio captured"
                 return
 
             print("[STT] Transcribing...", flush=True)
             self._set_status("THINKING", "Transcribing voice...")
-            user_text = transcribe_audio(self.groq_client, WAV_FILE)
+            user_text = self.transcribe_audio_bytes(wav_bytes, filename="voice.wav")
             if not user_text:
                 print("You: ", flush=True)
                 ready_detail = "Didn't catch that"
                 return
 
-            display_prompt, llm_prompt, just_unlocked, just_terminated = self._prepare_user_prompt(user_text)
+            display_prompt, llm_prompt, just_unlocked, just_terminated = self._prepare_user_prompt(
+                user_text,
+            )
             print(f"You: {display_prompt}", flush=True)
 
             self._safe_send_oled("THINKING", display_prompt)
@@ -1629,9 +1774,12 @@ class VoiceAssistantController:
                 reply,
                 on_subtitle=self._emit_subtitle,
                 persona=active_persona,
+                oled_sender=self._safe_send_oled,
             )
 
-            self.ser.reset_input_buffer()
+            with self._serial_lock:
+                if self.ser is not None and self.ser.is_open:
+                    self.ser.reset_input_buffer()
             print("[READY] Hold button on D2 to speak...", flush=True)
         finally:
             self._finish_turn_oled(
@@ -1689,7 +1837,10 @@ class VoiceAssistantController:
                                 )
                     except RuntimeError as exc:
                         self.last_error = str(exc)
-                        self._set_status("OFFLINE", str(exc))
+                        if self.ui_ready_event.is_set():
+                            self._set_status("READY", "Desktop ready (Arduino disconnected)")
+                        else:
+                            self._set_status("OFFLINE", str(exc))
                         print(f"Serial connection issue: {exc}", flush=True)
                         print("Retrying in 3 seconds...", flush=True)
                         if stop_event is not None:
@@ -1707,36 +1858,45 @@ class VoiceAssistantController:
                     self.notify_ui_ready()
 
                 try:
-                    with self._io_lock:
-                        if self.ser is None or not self.ser.in_waiting:
-                            cmd = ""
-                        else:
+                    cmd = ""
+                    with self._serial_lock:
+                        if self.ser is not None and self.ser.in_waiting:
                             cmd = self.ser.readline().decode("utf-8", errors="ignore").strip()
-                        if cmd == "WAKE":
-                            self.touch_activity()
-                            spec = personas.get_persona(self.persona_id)
-                            self._safe_send_oled("PERSONA", str(spec.oled_index))
-                            self._safe_send_oled("READY", "Hold button to speak")
-                            self._set_status("READY", "Hold button to speak")
-                            continue
-                        if cmd == "BTN_DOWN":
+                    if cmd == "WAKE":
+                        self.touch_activity()
+                        spec = personas.get_persona(self.persona_id)
+                        self._safe_send_oled("PERSONA", str(spec.oled_index))
+                        self._safe_send_oled("READY", "Hold button to speak")
+                        self._set_status("READY", "Hold button to speak")
+                        continue
+                    if cmd == "BTN_DOWN":
+                        with self._io_lock:
                             self._handle_voice_turn()
                             self.touch_activity()
-                            continue
+                        continue
                     time.sleep(0.02)
 
                 except (serial.SerialException, OSError) as exc:
                     print(f"Serial disconnected ({exc}). Reconnecting...", flush=True)
                     self._close_serial()
-                    self._set_status("OFFLINE", "Arduino disconnected")
-                    time.sleep(2)
+                    self._set_status(
+                        "READY" if self.ui_ready_event.is_set() else "OFFLINE",
+                        "Arduino disconnected",
+                    )
+                    if stop_event is not None and stop_event.wait(2):
+                        break
+                    if stop_event is None:
+                        time.sleep(2)
 
                 except sd.PortAudioError as exc:
                     self.last_error = str(exc)
                     print(f"Microphone error: {exc}", flush=True)
                     self._set_status("ERROR", "Mic error")
                     self._safe_send_oled("ERROR", "Mic error")
-                    time.sleep(1.5)
+                    if stop_event is not None and stop_event.wait(1.5):
+                        break
+                    if stop_event is None:
+                        time.sleep(1.5)
                     self._safe_send_oled("READY", "Hold button to speak")
                     self._set_status("READY", "Hold button to speak")
 
@@ -1745,7 +1905,10 @@ class VoiceAssistantController:
                     print(f"Error: {exc}", flush=True)
                     self._set_status("ERROR", str(exc)[:60])
                     self._safe_send_oled("ERROR", str(exc)[:40])
-                    time.sleep(1.5)
+                    if stop_event is not None and stop_event.wait(1.5):
+                        break
+                    if stop_event is None:
+                        time.sleep(1.5)
                     self._safe_send_oled("READY", "Hold button to speak")
                     self._set_status("READY", "Hold button to speak")
         except KeyboardInterrupt:
@@ -1759,11 +1922,17 @@ class VoiceAssistantController:
                 self._close_serial()
             if timed_out:
                 self.owner_verified = not bool(self.master_code)
+                self.extra_personas_unlocked = False
                 self.gemini.set_owner_verified(
                     self.owner_verified,
                     master_lock_enabled=bool(self.master_code),
                 )
-                self._emit("sleep", reason="idle_timeout", owner_verified=self.owner_verified)
+                self._emit(
+                    "sleep",
+                    reason="idle_timeout",
+                    owner_verified=self.owner_verified,
+                    extra_personas_unlocked=False,
+                )
             self._set_status("OFFLINE", "Sleeping" if timed_out else "Bridge stopped")
             if timed_out and self.on_idle_timeout is not None:
                 self.on_idle_timeout()

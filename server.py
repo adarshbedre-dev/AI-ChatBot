@@ -231,20 +231,13 @@ def create_app(
         limit: int = Query(default=50, ge=1, le=200),
         offset: int = Query(default=0, ge=0),
     ) -> dict[str, Any]:
-        items = db.list_turns(
+        items, total = db.list_turns_with_total(
             query=q,
             starred_only=starred,
             source=source,
             session_id=session_id,
             limit=limit,
             offset=offset,
-            db_path=resolved_db,
-        )
-        total = db.count_turns(
-            query=q,
-            starred_only=starred,
-            source=source,
-            session_id=session_id,
             db_path=resolved_db,
         )
         return {"items": items, "total": total}
@@ -295,7 +288,14 @@ def create_app(
     def get_personas() -> dict[str, Any]:
         ctrl = state["controller"]
         active = ctrl.persona_id if ctrl is not None else personas.DEFAULT_PERSONA_ID
-        return {"active": active, "items": personas.list_personas_public()}
+        extra_unlocked = bool(
+            ctrl is not None and ctrl.owner_verified and ctrl.extra_personas_unlocked
+        )
+        return {
+            "active": active,
+            "extra_unlocked": extra_unlocked,
+            "items": personas.list_personas_public(include_hidden=True),
+        }
 
     @app.post("/api/persona")
     async def switch_persona(req: PersonaRequest) -> dict[str, Any]:
@@ -456,6 +456,15 @@ def create_app(
             pass
         finally:
             state["ws_queues"].discard(queue)
+
+    @app.middleware("http")
+    async def no_cache_static_assets(request: Request, call_next) -> Response:
+        response = await call_next(request)
+        if request.url.path in {"/", "/index.html", "/styles.css", "/app.js"}:
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+            response.headers["Pragma"] = "no-cache"
+            response.headers["Expires"] = "0"
+        return response
 
     if STATIC_DIR.is_dir() and (STATIC_DIR / "index.html").is_file():
         app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
