@@ -7,6 +7,7 @@
 #define SCREEN_HEIGHT 64
 #define OLED_ADDR 0x3C
 #define BTN_PIN 2
+#define LED_PIN 7
 
 Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
 
@@ -58,6 +59,9 @@ uint8_t animPhase = 0;
 
 unsigned long lastReleaseTime = 0;
 unsigned long lastPressTime = 0;
+bool ledState = false;
+bool ledBlink = false;
+unsigned long lastLedBlinkMs = 0;
 
 static int16_t lerpInt(int16_t a, int16_t b, int16_t t) {
   return a + ((b - a) * t) / 100;
@@ -484,6 +488,23 @@ void handleSerialCommand(char* line) {
     transitionTo(STATE_ERROR, msg);
   } else if (strcmp(status, "SLEEP") == 0 || strcmp(status, "OFFLINE") == 0) {
     transitionTo(STATE_SLEEP, "");
+  } else if (strcmp(status, "LED") == 0) {
+    if (strcmp(msg, "ON") == 0) {
+      ledBlink = false;
+      ledState = true;
+      digitalWrite(LED_PIN, HIGH);
+    } else if (strcmp(msg, "OFF") == 0) {
+      ledBlink = false;
+      ledState = false;
+      digitalWrite(LED_PIN, LOW);
+    } else if (strcmp(msg, "TOGGLE") == 0) {
+      ledBlink = false;
+      ledState = !ledState;
+      digitalWrite(LED_PIN, ledState ? HIGH : LOW);
+    } else if (strcmp(msg, "BLINK") == 0) {
+      ledBlink = true;
+      lastLedBlinkMs = millis();
+    }
   }
 }
 
@@ -605,6 +626,8 @@ void updateAnimations(unsigned long now) {
 void setup() {
   Serial.begin(115200);
   pinMode(BTN_PIN, INPUT_PULLUP); // External 10k pull-up + internal pull-up + 100uF cap to GND
+  pinMode(LED_PIN, OUTPUT);
+  digitalWrite(LED_PIN, LOW);
 
   if (!display.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR)) {
     while (true); // Halt if OLED not detected
@@ -628,6 +651,12 @@ void setup() {
 void loop() {
   bool currentBtn = digitalRead(BTN_PIN);
   unsigned long now = millis();
+
+  if (ledBlink && (now - lastLedBlinkMs >= 350)) {
+    lastLedBlinkMs = now;
+    ledState = !ledState;
+    digitalWrite(LED_PIN, ledState ? HIGH : LOW);
+  }
 
   // Only allow press if cooldown after last release has finished
   if (lastBtnState == HIGH && currentBtn == LOW &&

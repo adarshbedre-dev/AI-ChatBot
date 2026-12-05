@@ -63,12 +63,14 @@ GROQ_FALLBACK_MODELS = [
     if m.strip()
 ] or ["openai/gpt-oss-20b", "qwen/qwen3.8-27b"]
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
-GEMINI_FALLBACK_MODELS = [
+GEMINI_FALLBACK_MODELS = list(dict.fromkeys([
     GEMINI_MODEL,
-    "gemini-flash-latest",
-    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
     "gemini-3.6-flash",
-]
+]))
+GEMINI_REQUEST_TIMEOUT_MS = max(10000, int(os.getenv("GEMINI_REQUEST_TIMEOUT_MS", "15000")))
+GEMINI_COOLDOWN_SECONDS = max(5.0, float(os.getenv("GEMINI_COOLDOWN_SECONDS", "60")))
 
 TTS_ENGINE = (os.getenv("TTS_ENGINE", "edge").strip().lower() or "edge")
 TTS_VOICE = os.getenv("TTS_VOICE", "en-US-AnaNeural").strip() or "en-US-AnaNeural"
@@ -137,8 +139,9 @@ def build_system_instruction(
             f"If anyone asks who made or created you, say {creator_name}. "
             f"You are in Academic Evaluation Mode assisting {creator_name} in front of professors and evaluators: "
             "be deeply polite, respectful, confident, articulate, and lightly humorous so the live project evaluation shines. "
-            "When asked to open a desktop app (such as Spotify, Chrome, Edge, VS Code, WhatsApp, Calculator, Notepad, File Explorer, Terminal, Settings, Paint, or Camera), "
-            "open a website, search Google or YouTube, or control media/volume, ALWAYS call the matching tool (open_app, open_website, or media_control) before replying concisely. "
+            "When asked to open or close a desktop app (such as Spotify, Chrome, Edge, VS Code, WhatsApp, Calculator, Notepad, File Explorer, Terminal, Settings, Paint, or Camera), "
+            "open a website, search Google or YouTube, control media/volume, create a folder, send a WhatsApp message, check system time/battery/RAM/disk info, save a note, take a screenshot, or run a Windows system control (lock_screen, show_desktop, minimize_all, task_manager), "
+            "ALWAYS call the matching tool before replying concisely. "
             "Reply clearly in 1 to 2 sentences without markdown or emojis."
         )
 
@@ -174,11 +177,17 @@ def build_system_instruction(
         f"{persona_clause} "
         "Always give the clear, accurate answer first without hiding the meaning in drama, "
         "and avoid generic boilerplate phrases like 'As an AI' or 'How can I help you today'. "
-        "When the user asks to open a desktop app (such as Spotify, Chrome, Edge, VS Code, "
-        "WhatsApp, Calculator, Notepad, File Explorer, Terminal, Settings, Paint, or Camera), "
-        "open a website, search Google or YouTube, or pause/play/skip media or adjust volume, "
-        "ALWAYS call the matching tool (open_app, open_website, or media_control) before replying concisely. "
-        "Reply in 1 to 2 short, punchy sentences without markdown or emojis."
+        "When the user asks to open or close a desktop app (such as Spotify, Chrome, Edge, VS Code, "
+        "WhatsApp, Calculator, Notepad, File Explorer, Terminal, Settings, Paint, Camera, or Clock), "
+        "open a website, search or ask inside a site (e.g. ChatGPT, YouTube, Google, GitHub), "
+        "control media, adjust volume or screen brightness (device_control), control the Clock stopwatch/timer (clock_control), "
+        "create a folder, send or read WhatsApp messages, place a WhatsApp voice/video call, write/send an email, "
+        "control the Arduino LED light (led_control), check system info, save a note, take a screenshot, or run a system control, "
+        "ALWAYS call the matching tool before replying concisely. "
+        "SCREEN & CODING RULE: If a screenshot of the user's screen is attached, inspect it and answer directly. "
+        "When helping with code (e.g. 'what is wrong in the code'), diagnose and explain the issue clearly WITHOUT writing code unless the user explicitly asks you to write or fix it; "
+        "when asked to write or fix code, ONLY fix/provide the specific asked part—never rewrite the whole code or invent unrelated new code. "
+        "Reply concisely without unnecessary markdown or emojis (unless providing a requested code snippet)."
     )
 
 
@@ -544,9 +553,12 @@ def _speak_with_edge(
     *,
     persona: personas.PersonaSpec | None = None,
     oled_sender: Callable[..., None] | None = None,
+    interrupt_check: Callable[[], bool] | None = None,
 ) -> bool:
     if edge_tts is None:
         return False
+    if interrupt_check is not None and interrupt_check():
+        return True
     e_voice, e_rate, e_pitch, *_ = _resolve_tts_settings(persona)
     try:
         mp3_bytes, boundaries = asyncio.run(
@@ -557,12 +569,17 @@ def _speak_with_edge(
         )
         if not mp3_bytes:
             return False
+        if interrupt_check is not None and interrupt_check():
+            return True
         pcm = _decode_mp3_to_pcm(mp3_bytes)
         if len(pcm) == 0:
             return False
     except Exception as exc:
         print(f"[TTS] edge-tts unavailable ({exc}); falling back to pyttsx3.", flush=True)
         return False
+
+    if interrupt_check is not None and interrupt_check():
+        return True
 
     checkpoints = _map_word_checkpoints(clean_reply, boundaries)
     duration_s = len(pcm) / float(EDGE_SAMPLE_RATE)
@@ -578,6 +595,9 @@ def _speak_with_edge(
 
     try:
         while True:
+            if interrupt_check is not None and interrupt_check():
+                print("[TTS] Interrupted by D2 button press.", flush=True)
+                return True
             now = time.monotonic()
             elapsed = now - play_start
             while cp_idx < len(checkpoints) and checkpoints[cp_idx][0] <= elapsed:
@@ -600,13 +620,20 @@ def _speak_with_edge(
 
         stream = sd.get_stream()
         while stream is not None and getattr(stream, "active", False) and time.monotonic() < hard_stop_at:
+            if interrupt_check is not None and interrupt_check():
+                print("[TTS] Interrupted by D2 button press.", flush=True)
+                return True
             time.sleep(0.02)
         if has_sink and last_sent_end < len(clean_reply):
             _push_oled_and_subtitle(
                 ser, build_subtitle_trail(clean_reply), on_subtitle, oled_sender=oled_sender
             )
         if has_sink:
-            time.sleep(SUBTITLE_END_HOLD)
+            end_hold_until = time.monotonic() + SUBTITLE_END_HOLD
+            while time.monotonic() < end_hold_until:
+                if interrupt_check is not None and interrupt_check():
+                    return True
+                time.sleep(0.02)
         return True
     finally:
         sd.stop()
@@ -643,16 +670,24 @@ def display_and_speak_reply(
     *,
     persona: personas.PersonaSpec | None = None,
     oled_sender: Callable[..., None] | None = None,
+    interrupt_check: Callable[[], bool] | None = None,
 ) -> None:
     clean_reply = _normalize_ascii(reply)
     if not clean_reply:
+        return
+    if interrupt_check is not None and interrupt_check():
         return
 
     # Start sliding PIPPO eyes up immediately while TTS initializes
     _push_oled_and_subtitle(ser, "", on_subtitle, oled_sender=oled_sender)
 
     if TTS_ENGINE == "edge" and _speak_with_edge(
-        ser, clean_reply, on_subtitle=on_subtitle, persona=persona, oled_sender=oled_sender
+        ser,
+        clean_reply,
+        on_subtitle=on_subtitle,
+        persona=persona,
+        oled_sender=oled_sender,
+        interrupt_check=interrupt_check,
     ):
         return
 
@@ -695,6 +730,12 @@ def display_and_speak_reply(
 
     try:
         while True:
+            if interrupt_check is not None and interrupt_check():
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+                print("[TTS] Interrupted by D2 button press.", flush=True)
+                return
             now = time.monotonic()
             with lock:
                 target_end = state["latest_end"]
@@ -753,8 +794,12 @@ class GeminiResponder:
         "RESOURCE_EXHAUSTED",
         "UNAVAILABLE",
         "DEADLINE_EXCEEDED",
-        "quota",
-        "rate_limit",
+        "TIMEOUT",
+        "TIMED OUT",
+        "READTIMEOUT",
+        "CONNECTTIMEOUT",
+        "QUOTA",
+        "RATE_LIMIT",
     )
 
     def __init__(
@@ -762,11 +807,12 @@ class GeminiResponder:
         api_key: str,
         groq_client: Groq | None = None,
         tool_executor: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
+        cooldown_seconds: float = GEMINI_COOLDOWN_SECONDS,
     ):
         self.client = genai.Client(
             api_key=api_key,
             http_options=types.HttpOptions(
-                timeout=10000,
+                timeout=GEMINI_REQUEST_TIMEOUT_MS,
                 retry_options=types.HttpRetryOptions(attempts=1),
             ),
         )
@@ -775,7 +821,10 @@ class GeminiResponder:
         self.last_actions: list[tuple[str, dict[str, Any]]] = []
         self.models = list(dict.fromkeys(GEMINI_FALLBACK_MODELS))
         self.model_idx = 0
-        self.last_model_used = self.models[self.model_idx]
+        self.active_model = self.models[0]
+        self.last_model_used = self.models[0]
+        self.cooldown_seconds = max(1.0, float(cooldown_seconds))
+        self.model_cooldowns: dict[str, float] = {}
         self.identity = {
             "bot_name": BOT_NAME,
             "bot_full_name": BOT_FULL_NAME,
@@ -899,6 +948,7 @@ class GeminiResponder:
         ]
 
     def _create_chat(self, model_name: str):
+        self.active_model = model_name
         gemini_history = [
             types.Content(
                 role="model" if msg["role"] == "assistant" else "user",
@@ -908,7 +958,7 @@ class GeminiResponder:
         ]
         cfg_kwargs: dict[str, Any] = {
             "system_instruction": self.system_instruction,
-            "max_output_tokens": 160,
+            "max_output_tokens": 350,
         }
         gemini_tools = self._build_gemini_tools()
         if gemini_tools:
@@ -985,24 +1035,73 @@ class GeminiResponder:
                 continue
         raise RuntimeError(f"All Groq fallback models failed: {last_exc}") from last_exc
 
-    def ask(self, user_text: str, *, memory_context: str = "") -> str:
+    def _is_retriable_error(self, exc: Exception) -> bool:
+        if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
+            return True
+        upper = f"{type(exc).__name__} {exc}".upper()
+        return any(token in upper for token in self.RETRIABLE_ERRORS)
+
+    def _is_model_cooling_down(self, model_name: str, now: float | None = None) -> bool:
+        ts = time.monotonic() if now is None else now
+        until = self.model_cooldowns.get(model_name, 0.0)
+        if until <= ts:
+            self.model_cooldowns.pop(model_name, None)
+            return False
+        return True
+
+    def _mark_model_cooldown(self, model_name: str, reason: str = "") -> None:
+        self.model_cooldowns[model_name] = time.monotonic() + self.cooldown_seconds
+        print(
+            f"[LLM] Cooldown {int(self.cooldown_seconds)}s for {model_name}"
+            + (f" ({reason[:80]})" if reason else ""),
+            flush=True,
+        )
+
+    def _ensure_chat_model(self, model_name: str) -> None:
+        if getattr(self, "active_model", None) != model_name or self.chat is None:
+            self.active_model = model_name
+            self.chat = self._create_chat(model_name)
+
+    def ask(
+        self,
+        user_text: str,
+        *,
+        memory_context: str = "",
+        image_bytes: bytes | None = None,
+    ) -> str:
         self.last_actions = []
         prompt_for_model = (
             f"{memory_context}\n\nCurrent question: {user_text}"
             if memory_context
             else user_text
         )
+        msg_payload: Any = (
+            [types.Part.from_bytes(data=image_bytes, mime_type="image/png"), prompt_for_model]
+            if image_bytes
+            else prompt_for_model
+        )
         last_exc: Exception | None = None
         reply = ""
-        for offset in range(len(self.models)):
-            idx = (self.model_idx + offset) % len(self.models)
-            model_name = self.models[idx]
-            if idx != self.model_idx:
-                print(f"Switching Gemini model to {model_name}...", flush=True)
-                self.model_idx = idx
-                self.chat = self._create_chat(model_name)
+        now = time.monotonic()
+        healthy_models = [
+            (idx, m) for idx, m in enumerate(self.models) if not self._is_model_cooling_down(m, now)
+        ]
+        # If every Gemini model is cooling down and no Groq fallback exists, try the soonest-expiring model.
+        if not healthy_models and self.groq_client is None:
+            soonest_idx = min(
+                range(len(self.models)),
+                key=lambda i: self.model_cooldowns.get(self.models[i], 0.0),
+            )
+            healthy_models = [(soonest_idx, self.models[soonest_idx])]
+
+        failover_from: str | None = None
+        for idx, model_name in healthy_models:
+            if failover_from is not None:
+                print(f"[LLM] Failover: {failover_from} -> {model_name}", flush=True)
+            self.model_idx = idx
+            self._ensure_chat_model(model_name)
             try:
-                response = self.chat.send_message(prompt_for_model)
+                response = self.chat.send_message(msg_payload)
                 for _ in range(3):
                     fn_calls = getattr(response, "function_calls", None) or []
                     if not fn_calls or self.tool_executor is None:
@@ -1023,17 +1122,23 @@ class GeminiResponder:
                 reply = (getattr(response, "text", None) or "").strip()
                 if reply:
                     self.last_model_used = model_name
-                break
+                    print(f"[LLM] Served by {model_name}", flush=True)
+                    break
+                failover_from = model_name
+                self._mark_model_cooldown(model_name, "empty reply")
             except Exception as exc:
                 last_exc = exc
                 self.chat = self._create_chat(model_name)
-                err_str = str(exc)
-                if any(code in err_str for code in self.RETRIABLE_ERRORS):
+                if self._is_retriable_error(exc):
+                    failover_from = model_name
+                    self._mark_model_cooldown(model_name, str(exc))
                     continue
                 raise
 
         if not reply and self.groq_client is not None:
             reply = self._ask_groq_fallback(user_text, prompt_for_model)
+            if reply:
+                print(f"[LLM] Served by Groq fallback ({self.last_model_used})", flush=True)
         if not reply:
             raise RuntimeError(f"All configured LLM models failed: {last_exc}") from last_exc
 
@@ -1120,6 +1225,7 @@ class VoiceAssistantController:
         self.owner_verified = not bool(self.master_code)
         self.persona_id = personas.DEFAULT_PERSONA_ID
         self.extra_personas_unlocked = False
+        self._suppress_tools_for_turn = False
         self.hydrate_memory_enabled = bool(hydrate_memory)
         self.isolate_guest_memory = bool(isolate_guest_memory)
 
@@ -1157,6 +1263,8 @@ class VoiceAssistantController:
         self.last_activity_at = time.monotonic()
         self._io_lock = threading.Lock()
         self._serial_lock = threading.RLock()
+        self._interrupt_event = threading.Event()
+        self._barge_in_pending = False
         self.ser: serial.Serial | None = None
         self.port: str | None = None
         self.status = "STARTING"
@@ -1373,6 +1481,13 @@ class VoiceAssistantController:
         }
 
     def _execute_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if getattr(self, "_suppress_tools_for_turn", False):
+            return {
+                "ok": False,
+                "blocked": True,
+                "oled_text": "",
+                "summary": "No desktop app needs to be opened; the PIPPO UI action is already complete.",
+            }
         spec = personas.get_persona(self.persona_id)
         if not spec.supports_tools:
             res = {
@@ -1406,6 +1521,35 @@ class VoiceAssistantController:
             )
             return res
 
+        if name == "led_control":
+            desired = str((args or {}).get("state", "on")).strip().upper()
+            if desired not in {"ON", "OFF", "TOGGLE", "BLINK"}:
+                desired = "ON"
+            if self.ser is None or not getattr(self.ser, "is_open", False):
+                res = {
+                    "ok": False,
+                    "action": "led_control",
+                    "oled_text": "No Arduino",
+                    "summary": "Arduino is not connected right now, so I cannot control the LED.",
+                }
+            else:
+                self._safe_send_oled("LED", desired)
+                res = {
+                    "ok": True,
+                    "action": "led_control",
+                    "state": desired.lower(),
+                    "oled_text": f"LED {desired}",
+                    "summary": f"Turned Arduino LED {desired.lower()}.",
+                }
+            self._emit(
+                "action",
+                tool=name,
+                ok=bool(res.get("ok")),
+                summary=res.get("summary", ""),
+                oled_text=res.get("oled_text", ""),
+            )
+            return res
+
         res = app_launcher.dispatch_app_tool(name, args)
         self._emit(
             "action",
@@ -1416,6 +1560,100 @@ class VoiceAssistantController:
         )
         return res
 
+    def _poll_serial_barge_in(self) -> bool:
+        """Check if hardware D2 button was pressed mid-THINKING/SPEAKING to interrupt."""
+        if self._interrupt_event.is_set():
+            return True
+        with self._serial_lock:
+            if self.ser is None or not getattr(self.ser, "is_open", False):
+                return False
+            try:
+                while getattr(self.ser, "in_waiting", 0):
+                    line = self.ser.readline().decode("utf-8", errors="ignore").strip()
+                    if line == "BTN_DOWN":
+                        self._barge_in_pending = True
+                        self._interrupt_event.set()
+                        sd.stop()
+                        return True
+            except (serial.SerialException, OSError, AttributeError):
+                self._close_serial()
+        return False
+
+    @staticmethod
+    def _needs_screen_vision(text: str) -> bool:
+        lower = (text or "").lower()
+        vision_cues = (
+            "my screen",
+            "on screen",
+            "on the screen",
+            "see my screen",
+            "look at my screen",
+            "what am i doing",
+            "what's on",
+            "whats on",
+            "read my screen",
+            "check my screen",
+            "whats wrong in the code",
+            "what's wrong in the code",
+            "wrong in the code",
+            "wrong with this code",
+            "wrong with my code",
+            "fix this code",
+            "fix the code",
+            "fix my code",
+            "debug this",
+            "check this code",
+            "review my code",
+            "look at this code",
+            "in my code",
+            "this error",
+            "why is this failing",
+        )
+        return any(cue in lower for cue in vision_cues)
+
+    def _capture_screen_if_needed(self, display_prompt: str) -> bytes | None:
+        if self.master_code and not self.owner_verified:
+            return None
+        if not personas.get_persona(self.persona_id).supports_tools:
+            return None
+        if not self._needs_screen_vision(display_prompt):
+            return None
+        return app_launcher.capture_screen_png_bytes()
+
+    def _ask_llm_interruptible(
+        self,
+        llm_prompt: str,
+        *,
+        memory_context: str = "",
+        image_bytes: bytes | None = None,
+    ) -> str | None:
+        """Run Gemini/Groq ask while polling hardware D2 for mid-thought interruption."""
+        result_box: dict[str, Any] = {}
+        done = threading.Event()
+
+        def _worker() -> None:
+            try:
+                result_box["reply"] = self.gemini.ask(
+                    llm_prompt,
+                    memory_context=memory_context,
+                    image_bytes=image_bytes,
+                )
+            except BaseException as exc:
+                result_box["exc"] = exc
+            finally:
+                done.set()
+
+        t = threading.Thread(target=_worker, daemon=True)
+        t.start()
+        while not done.is_set():
+            if self._poll_serial_barge_in():
+                print("[LLM] Interrupted by D2 button press.", flush=True)
+                return None
+            done.wait(0.025)
+        if "exc" in result_box:
+            raise result_box["exc"]
+        return str(result_box.get("reply") or "")
+
     def _finish_turn_oled(
         self,
         fallback_ready_detail: str = "Hold button to speak",
@@ -1423,6 +1661,8 @@ class VoiceAssistantController:
         just_unlocked: bool = False,
         just_terminated: bool = False,
     ) -> None:
+        if self._interrupt_event.is_set():
+            return
         actions = getattr(self.gemini, "last_actions", None)
         action_oled = ""
         if isinstance(actions, (list, tuple)):
@@ -1497,6 +1737,7 @@ class VoiceAssistantController:
 
     def _prepare_user_prompt(self, raw_text: str) -> tuple[str, str, bool, bool]:
         """Handle secret-code unlock, Master termination, hidden personality unlock, or mode switches."""
+        self._suppress_tools_for_turn = False
         clean = raw_text.strip()
 
         # 1. Check explicit Master secret code when on a Master-capable mode (or switching back into PIPPO/Exam)
@@ -1519,8 +1760,12 @@ class VoiceAssistantController:
             )
 
         active_spec = personas.get_persona(self.persona_id)
-        if not active_spec.supports_master_mode:
-            # Conversational extra modes: no Master code unlock; allow terminate/return seamlessly
+        if (
+            not active_spec.supports_master_mode
+            and not (self.owner_verified and voice_auth.is_terminate_master_command(clean))
+            and not (self.owner_verified and voice_auth.is_hide_extra_personas_command(display_prompt))
+        ):
+            # Conversational extra modes: no Master code unlock; allow switching/terminate/hide seamlessly
             if switched_spec is not None:
                 llm_prompt = (
                     f"[System notice: You just switched into {switched_spec.label} character mode. "
@@ -1568,23 +1813,27 @@ class VoiceAssistantController:
 
         if self.owner_verified and voice_auth.is_open_extra_personas_command(display_prompt):
             self.extra_personas_unlocked = True
+            self._suppress_tools_for_turn = True
             self._emit("persona_visibility", extra_personas_unlocked=True)
             self._set_status(self.status, "Other personalities unlocked")
             llm_prompt = (
                 "[System notice: All hidden conversational personalities (Girlfriend, Tsundere, Best Friend, Mature, Rel. Coach) "
-                "are now revealed in the top selector bar for Master Adarsh. Confirm cleanly.]\n"
+                "are now revealed in the top selector bar for Master Adarsh. "
+                "This UI action is already complete — do NOT call any tools or open Windows Settings or any desktop app. Confirm cleanly.]\n"
                 f"{display_prompt}"
             )
             return display_prompt, llm_prompt, False, False
 
         if self.owner_verified and voice_auth.is_hide_extra_personas_command(display_prompt):
             self.extra_personas_unlocked = False
+            self._suppress_tools_for_turn = True
             if personas.get_persona(self.persona_id).hidden_by_default:
                 self._apply_persona_state(personas.DEFAULT_PERSONA_ID)
             self._emit("persona_visibility", extra_personas_unlocked=False)
             self._set_status(self.status, "Extra personalities hidden")
             llm_prompt = (
-                "[System notice: Extra conversational personalities are now hidden again. Confirm briefly.]\n"
+                "[System notice: Extra conversational personalities are now hidden again. "
+                "This UI action is already complete — do NOT call any tools or open or close Windows Settings or any desktop app. Confirm briefly.]\n"
                 f"{display_prompt}"
             )
             return display_prompt, llm_prompt, False, False
@@ -1615,14 +1864,22 @@ class VoiceAssistantController:
                 creator_name=self.identity["creator_name"],
             )
 
-        if just_unlocked and voice_auth.is_open_extra_personas_command(display_prompt):
+        unlocked_extra_here = just_unlocked and voice_auth.is_open_extra_personas_command(display_prompt)
+        if unlocked_extra_here:
             self.extra_personas_unlocked = True
+            self._suppress_tools_for_turn = True
             self._emit("persona_visibility", extra_personas_unlocked=True)
 
         if just_unlocked:
             creator = self.identity.get("creator_name") or "Adarsh"
+            extra_note = (
+                " All hidden conversational personalities are now revealed in the top selector bar; "
+                "this UI action is already complete — do NOT call any tools or open Windows Settings or any desktop app."
+                if unlocked_extra_here
+                else ""
+            )
             llm_prompt = (
-                f"[System notice: Verified as {creator}. Greet and answer respectfully with warm clarity.]\n{display_prompt}"
+                f"[System notice: Verified as {creator}.{extra_note} Greet and answer respectfully with warm clarity.]\n{display_prompt}"
             )
         else:
             llm_prompt = display_prompt
@@ -1641,6 +1898,7 @@ class VoiceAssistantController:
 
         with self._io_lock:
             self.touch_activity()
+            self._interrupt_event.clear()
             ready_detail = "Hold button to speak"
             just_unlocked = False
             just_terminated = False
@@ -1653,7 +1911,20 @@ class VoiceAssistantController:
                 self._safe_send_oled("THINKING", display_prompt)
 
                 memory_ctx = self._build_memory_context(display_prompt)
-                reply = self.gemini.ask(llm_prompt, memory_context=memory_ctx)
+                screen_png = self._capture_screen_if_needed(display_prompt)
+                reply = self._ask_llm_interruptible(
+                    llm_prompt,
+                    memory_context=memory_ctx,
+                    image_bytes=screen_png,
+                )
+                if reply is None:
+                    return {
+                        "id": 0,
+                        "session_id": self.session_id,
+                        "user_text": display_prompt,
+                        "ai_reply": "",
+                        "interrupted": True,
+                    }
                 if not reply:
                     ready_detail = "No reply from AI"
                     raise RuntimeError("AI returned an empty reply.")
@@ -1681,6 +1952,7 @@ class VoiceAssistantController:
                             on_subtitle=self._emit_subtitle,
                             persona=active_persona,
                             oled_sender=self._safe_send_oled,
+                            interrupt_check=self._poll_serial_barge_in,
                         )
                     except (serial.SerialException, OSError):
                         self._close_serial()
@@ -1690,6 +1962,7 @@ class VoiceAssistantController:
                             on_subtitle=self._emit_subtitle,
                             persona=active_persona,
                             oled_sender=self._safe_send_oled,
+                            interrupt_check=self._poll_serial_barge_in,
                         )
                 else:
                     trail = build_subtitle_trail(reply)
@@ -1699,7 +1972,7 @@ class VoiceAssistantController:
                         time.sleep(SUBTITLE_END_HOLD)
 
                 with self._serial_lock:
-                    if self.ser is not None and self.ser.is_open:
+                    if self.ser is not None and self.ser.is_open and not self._interrupt_event.is_set():
                         try:
                             self.ser.reset_input_buffer()
                         except Exception:
@@ -1715,6 +1988,7 @@ class VoiceAssistantController:
     def _handle_voice_turn(self) -> None:
         assert self.ser is not None
         self.touch_activity()
+        self._interrupt_event.clear()
         ready_detail = "Hold button to speak"
         just_unlocked = False
         just_terminated = False
@@ -1747,7 +2021,14 @@ class VoiceAssistantController:
             self._set_status("THINKING", display_prompt)
             print("[LLM] Waiting for Gemini...", flush=True)
             memory_ctx = self._build_memory_context(display_prompt)
-            reply = self.gemini.ask(llm_prompt, memory_context=memory_ctx)
+            screen_png = self._capture_screen_if_needed(display_prompt)
+            reply = self._ask_llm_interruptible(
+                llm_prompt,
+                memory_context=memory_ctx,
+                image_bytes=screen_png,
+            )
+            if reply is None:
+                return
             if not reply:
                 ready_detail = "No reply from AI"
                 return
@@ -1775,12 +2056,14 @@ class VoiceAssistantController:
                 on_subtitle=self._emit_subtitle,
                 persona=active_persona,
                 oled_sender=self._safe_send_oled,
+                interrupt_check=self._poll_serial_barge_in,
             )
 
             with self._serial_lock:
-                if self.ser is not None and self.ser.is_open:
+                if self.ser is not None and self.ser.is_open and not self._interrupt_event.is_set():
                     self.ser.reset_input_buffer()
-            print("[READY] Hold button on D2 to speak...", flush=True)
+            if not self._interrupt_event.is_set():
+                print("[READY] Hold button on D2 to speak...", flush=True)
         finally:
             self._finish_turn_oled(
                 fallback_ready_detail=ready_detail,
@@ -1869,7 +2152,8 @@ class VoiceAssistantController:
                         self._safe_send_oled("READY", "Hold button to speak")
                         self._set_status("READY", "Hold button to speak")
                         continue
-                    if cmd == "BTN_DOWN":
+                    if cmd == "BTN_DOWN" or self._barge_in_pending:
+                        self._barge_in_pending = False
                         with self._io_lock:
                             self._handle_voice_turn()
                             self.touch_activity()

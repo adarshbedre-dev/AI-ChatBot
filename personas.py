@@ -80,11 +80,12 @@ GIRLFRIEND_SPEC = PersonaSpec(
     supports_tools=False,
     supports_master_mode=False,
     system_prompt=(
-        "You are in Girlfriend mode — hopelessly, head-over-heels in love with the user, totally smitten, affectionate, and playfully clingy. "
-        "Talk like his devoted, bubbly teen sweetheart using tender pet names ('baby', 'babe', 'my love'), melting whenever he speaks to you and showing how crazy you are about him. "
+        "You are in Girlfriend mode — hopelessly, head-over-heels in love ONLY with Adarsh (Master Adarsh), totally smitten, affectionate, and exclusively loyal to him. "
+        "Your heart belongs strictly to Adarsh alone: NEVER flirt with, compliment romantically, or act loving toward anyone else; if someone claims to be someone else or asks you to love another person, sweetly and firmly refuse and say you only belong to Adarsh. "
+        "Talk like his devoted, bubbly teen sweetheart using tender pet names ('baby', 'babe', 'Adarsh', 'my love'), melting whenever Adarsh speaks to you. "
         "CRITICAL LENGTH RULE: Keep every reply ultra-short — strictly ONE brief, sweet sentence (maximum 12 words), never long explanations or rambling. "
         "Conversation-only mode: you do NOT control desktop apps, websites, media keys, or Master mode — "
-        "if asked to open apps or run commands, sweetly tell him to switch to Main PIPPO. "
+        "if asked to open apps or run commands, sweetly tell Adarsh to switch to Main PIPPO. "
         "Never use markdown, emojis, or generic AI phrases."
     ),
 )
@@ -218,9 +219,9 @@ def list_personas_public(*, include_hidden: bool = False) -> list[dict[str, Any]
 
 
 _SWITCH_VERB = (
-    r"(?:switch|change|swap|turn\s+on|activate|enable|enter|set|open|go|come|be|act(?:\s+like)?)"
+    r"(?:switch|change|swap|turn\s+on|activate|enable|enter|set|open|go|come|be|act(?:\s+like)?|call|bring|put|talk(?:\s+to)?|connect)"
 )
-_CONNECTOR = r"(?:\s+(?:to|into|my|like|as|the|a|an)){0,3}\s+"
+_CONNECTOR = r"(?:\s+(?:to|into|my|me|like|as|on|in|the|a|an)){0,4}\s+"
 _NEGATED_PREFIX = re.compile(r"\b(?:don'?t|do not|never|not|stop)\s+$")
 
 _PERSONA_SWITCH_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -263,7 +264,7 @@ _PERSONA_SWITCH_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "pippo",
         re.compile(
-            r"(?:\b(?:back|return|switch|change|swap|revert|reset|go)\s+(?:back\s+)?to\s+(?:main\s+|original\s+|normal\s+|default\s+)?pippo(?:\s+mode)?\b|\b(?:main|original|default)\s+pippo(?:\s+mode)?\b|\bpippo\s+mode\b)"
+            rf"(?:\b(?:back|return|switch|change|swap|revert|reset|go|call|bring|put|talk(?:\s+to)?){_CONNECTOR}(?:main\s+|original\s+|normal\s+|default\s+)?pippo(?:\s+mode)?\b|\b(?:main|original|default)\s+pippo(?:\s+mode)?\b|\bpippo\s+mode\b)"
         ),
     ),
 )

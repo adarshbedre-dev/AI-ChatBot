@@ -64,6 +64,105 @@ class AppLauncherUnitTests(unittest.TestCase):
         self.assertTrue(m["ok"])
         mock_vk.assert_called_once_with(app_launcher._VK_MEDIA_NEXT_TRACK)
 
+    def test_jarvis_tools_folder_close_whatsapp_sysinfo_and_barge_in(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            created = app_launcher.create_folder("JarvisProj", location=tmp)
+            self.assertTrue(created["ok"])
+            self.assertTrue((Path(tmp) / "JarvisProj").is_dir())
+
+            bad = app_launcher.create_folder("../escape", location=tmp)
+            self.assertFalse(bad["ok"])
+
+        with patch("app_launcher.subprocess.run") as mock_run:
+            mock_run.return_value = SimpleNamespace(returncode=0)
+            closed = app_launcher.close_app("chrome")
+            self.assertTrue(closed["ok"])
+            self.assertEqual(closed["oled_text"], "Closed Google Chrome")
+
+        protected = app_launcher.close_app("explorer")
+        self.assertFalse(protected["ok"])
+
+        with patch("app_launcher._send_whatsapp_desktop_automation") as mock_wa:
+            wa = app_launcher.send_whatsapp_message("Mom", "Reached safely")
+        self.assertTrue(wa["ok"])
+        mock_wa.assert_called_once_with("Mom", "Reached safely")
+
+        info = app_launcher.get_system_info()
+        self.assertTrue(info["ok"])
+        self.assertIn("Disk", info["summary"])
+
+        # Hardware D2 BTN_DOWN barge-in interrupts mid-thinking
+        class BargeInSerial(FakeSerial):
+            def __init__(self):
+                super().__init__()
+                self._lines = [b"BTN_DOWN\n"]
+
+            @property
+            def in_waiting(self) -> int:
+                return len(self._lines)
+
+            def readline(self) -> bytes:
+                return self._lines.pop(0) if self._lines else b""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "barge.db"
+            with patch("bridge.load_api_keys", return_value=("gsk_t", "gem_t")), patch(
+                "bridge.Groq"
+            ), patch("bridge.genai.Client"):
+                ctrl = bridge.VoiceAssistantController(db_path=db_path, hydrate_memory=False)
+            ctrl.ser = BargeInSerial()
+            with patch("bridge.sd.stop") as mock_stop:
+                self.assertTrue(ctrl._poll_serial_barge_in())
+                mock_stop.assert_called_once()
+            self.assertTrue(ctrl._barge_in_pending)
+            self.assertTrue(ctrl._interrupt_event.is_set())
+
+    def test_gemini_fast_failover_and_60s_cooldown(self):
+        self.assertEqual(
+            bridge.GEMINI_FALLBACK_MODELS,
+            ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.6-flash"],
+        )
+
+        created_models: list[str] = []
+        call_log: list[str] = []
+
+        class MockChats:
+            def create(self, *, model, history=None, config=None):
+                created_models.append(model)
+
+                class ChatSession:
+                    def send_message(self_inner, payload):
+                        call_log.append(model)
+                        if model == "gemini-3.5-flash-lite":
+                            raise RuntimeError("429 RESOURCE_EXHAUSTED: RPM exceeded")
+                        if model == "gemini-3.1-flash-lite":
+                            raise TimeoutError("ReadTimeout waiting for Gemini")
+                        return SimpleNamespace(function_calls=[], text=f"ok from {model}")
+
+                return ChatSession()
+
+        with patch("bridge.genai.Client") as mock_client_cls:
+            mock_client_cls.return_value.chats = MockChats()
+            responder = bridge.GeminiResponder("gem_key", cooldown_seconds=60.0)
+            self.assertEqual(responder.last_model_used, "gemini-3.5-flash-lite")
+
+            # First ask hits 429 on 3.5-flash-lite and TimeoutError on 3.1-flash-lite -> instant failover to 3.6-flash
+            r1 = responder.ask("hello")
+            self.assertEqual(r1, "ok from gemini-3.6-flash")
+            self.assertEqual(responder.last_model_used, "gemini-3.6-flash")
+            self.assertEqual(
+                call_log,
+                ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.6-flash"],
+            )
+            self.assertIn("gemini-3.5-flash-lite", responder.model_cooldowns)
+            self.assertIn("gemini-3.1-flash-lite", responder.model_cooldowns)
+
+            # Second ask within 60s skips cooling-down models upfront -> directly uses 3.6-flash
+            call_log.clear()
+            r2 = responder.ask("second")
+            self.assertEqual(r2, "ok from gemini-3.6-flash")
+            self.assertEqual(call_log, ["gemini-3.6-flash"])
+
 
 class AppLauncherIntegrationTests(unittest.TestCase):
     def test_gemini_executes_open_app_and_oled_shows_action(self):

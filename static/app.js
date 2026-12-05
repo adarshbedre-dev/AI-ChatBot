@@ -23,6 +23,7 @@ const state = {
   persona: "pippo",
   extraPersonasUnlocked: false,
   personaMeta: null,
+  llmModel: "gemini-3.5-flash-lite",
   sidebarOpen: true,
   activeView: "assistant",
   ownerVerified: false,
@@ -329,6 +330,10 @@ function applyStatus(payload) {
   if (payload.bot_name || payload.user_title) {
     applyIdentity(payload);
   }
+  if (payload.llm_model) {
+    state.llmModel = String(payload.llm_model);
+    if (el.teleModel) el.teleModel.textContent = state.llmModel;
+  }
   if (payload.extra_personas_unlocked !== undefined) {
     applyExtraPersonasUnlocked(payload.extra_personas_unlocked);
   }
@@ -516,8 +521,6 @@ function renderFeed() {
       formatTime(turn.created_at),
       turn.source === "voice" ? "voice" : "text",
     ];
-    if (turn.llm_model) bits.push(turn.llm_model);
-    if (turn.latency_ms) bits.push(`${(turn.latency_ms / 1000).toFixed(2)}s`);
     metaLeft.textContent = bits.join(" · ");
 
     const actions = createEl("div", "meta-actions");

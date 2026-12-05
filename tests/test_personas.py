@@ -144,15 +144,22 @@ class PersonaTests(unittest.TestCase):
                 self.assertTrue(ctrl.extra_personas_unlocked)
                 self.assertTrue(client.get("/api/personas").json()["extra_unlocked"])
 
-                # Now Girlfriend is accessible, but stays conversation-only (no tools)
+                # Now Girlfriend is accessible, loyal strictly to Adarsh, and conversation-only
                 sw_gf = client.post("/api/persona", json={"persona_id": "girlfriend"})
                 self.assertEqual(sw_gf.status_code, 200)
                 self.assertEqual(ctrl.persona_id, "girlfriend")
+                self.assertIn("only with adarsh", ctrl.gemini.system_instruction.lower())
                 self.assertIsNone(ctrl.gemini._build_gemini_tools())
 
                 with patch("app_launcher._launch_windows_target") as mock_launch:
                     client.post("/api/ask", json={"prompt": "Open Spotify", "speak": False})
                 self.assertEqual(mock_launch.call_count, 0)
+
+                # Switch from Girlfriend directly to another personality via natural command
+                client.post("/api/ask", json={"prompt": "Call tsundere", "speak": False})
+                self.assertEqual(ctrl.persona_id, "tsundere")
+                client.post("/api/ask", json={"prompt": "Talk to bro", "speak": False})
+                self.assertEqual(ctrl.persona_id, "bro")
 
                 # Switch back to Main PIPPO
                 client.post("/api/ask", json={"prompt": "Switch back to main Pippo", "speak": False})
