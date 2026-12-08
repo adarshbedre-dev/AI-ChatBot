@@ -44,21 +44,8 @@ enum PersonaFace : uint8_t {
   FACE_EXAM = 6
 };
 
-enum MoodFace : uint8_t {
-  MOOD_NEUTRAL = 0,
-  MOOD_HAPPY = 1,
-  MOOD_SAD = 2,
-  MOOD_TIRED = 3,
-  MOOD_ANGRY = 4,
-  MOOD_JEALOUS = 5,
-  MOOD_PLAYFUL = 6,
-  MOOD_BORED = 7,
-  MOOD_SHY = 8
-};
-
 BotState currentState = STATE_SLEEP;
 PersonaFace personaFace = FACE_PIPPO;
-MoodFace moodFace = MOOD_NEUTRAL;
 bool lastBtnState = HIGH;
 
 #define RELEASE_COOLDOWN_MS 700UL
@@ -337,48 +324,6 @@ void drawEmoFrame() {
     display.fillRoundRect(rx + dx, ry, ew, rh, er, SSD1306_WHITE);
   }
 
-  // Mood emotion overlays on OLED when centered & awake
-  if (isAwakeNeutral && curSlide < 30 && lh >= 12 && rh >= 12 && moodFace != MOOD_NEUTRAL) {
-    if (moodFace == MOOD_HAPPY) {
-      display.fillCircle(lx + dx + ew / 2, ly + lh + 2, ew / 2 + 2, SSD1306_BLACK);
-      display.fillCircle(rx + dx + ew / 2, ry + rh + 2, ew / 2 + 2, SSD1306_BLACK);
-      display.fillRoundRect(56 + dx, 52, 16, 6, 3, SSD1306_WHITE);
-      display.fillRect(56 + dx, 51, 16, 2, SSD1306_BLACK);
-    } else if (moodFace == MOOD_SAD) {
-      display.fillTriangle(lx + dx, ly, lx + dx + ew, ly, lx + dx, ly + 11, SSD1306_BLACK);
-      display.fillTriangle(rx + dx, ry, rx + dx + ew, ry, rx + dx + ew, ry + 11, SSD1306_BLACK);
-      display.fillCircle(lx + dx + 5, ly + lh + 3, 2, SSD1306_WHITE);
-      display.fillRoundRect(58 + dx, 55, 12, 4, 2, SSD1306_WHITE);
-      display.fillRect(58 + dx, 57, 12, 3, SSD1306_BLACK);
-    } else if (moodFace == MOOD_TIRED) {
-      display.fillRect(lx + dx, ly, ew, lh / 2, SSD1306_BLACK);
-      display.fillRect(rx + dx, ry, ew, rh / 2, SSD1306_BLACK);
-      display.fillRoundRect(60 + dx, 54, 8, 2, 1, SSD1306_WHITE);
-    } else if (moodFace == MOOD_ANGRY) {
-      display.fillTriangle(lx + dx, ly, lx + dx + ew, ly, lx + dx + ew, ly + 11, SSD1306_BLACK);
-      display.fillTriangle(rx + dx, ry, rx + dx + ew, ry, rx + dx, ry + 11, SSD1306_BLACK);
-      display.fillRect(57 + dx, 54, 14, 2, SSD1306_WHITE);
-    } else if (moodFace == MOOD_JEALOUS) {
-      display.fillRect(lx + dx, ly, ew, lh / 3, SSD1306_BLACK);
-      display.fillRect(rx + dx, ry, ew, rh / 3, SSD1306_BLACK);
-      display.fillTriangle(lx + dx, ly, lx + dx + ew, ly, lx + dx + ew, ly + 7, SSD1306_BLACK);
-      display.fillTriangle(rx + dx, ry, rx + dx + ew, ry, rx + dx, ry + 7, SSD1306_BLACK);
-      display.fillRect(59 + dx, 53, 10, 2, SSD1306_WHITE);
-    } else if (moodFace == MOOD_PLAYFUL) {
-      display.fillRect(rx + dx, ry + 4, ew, rh - 10, SSD1306_BLACK);
-      display.fillRoundRect(58 + dx, 53, 12, 4, 2, SSD1306_WHITE);
-      display.fillRect(58 + dx, 52, 12, 2, SSD1306_BLACK);
-    } else if (moodFace == MOOD_BORED) {
-      display.fillRect(lx + dx, ly, ew, (lh * 2) / 5, SSD1306_BLACK);
-      display.fillRect(rx + dx, ry, ew, (rh * 2) / 5, SSD1306_BLACK);
-      display.fillRect(58 + dx, 54, 12, 2, SSD1306_WHITE);
-    } else if (moodFace == MOOD_SHY) {
-      display.fillRect(lx + dx + 3, ey + eh + 4, 8, 2, SSD1306_WHITE);
-      display.fillRect(rx + dx + ew - 11, ey + eh + 4, 8, 2, SSD1306_WHITE);
-      display.fillRoundRect(60 + dx, 53, 8, 3, 1, SSD1306_WHITE);
-    }
-  }
-
   // Character-specific OLED face styling (FACE_PIPPO stays untouched)
   if (personaFace != FACE_PIPPO && isAwakeNeutral && curSlide < 30 && lh >= 12 && rh >= 12) {
     if (personaFace == FACE_GIRLFRIEND) {
@@ -625,17 +570,6 @@ void handleSerialCommand(char* line) {
         applyLedAction(-1, msg);
       }
     }
-  } else if (strcmp_P(status, PSTR("MOOD")) == 0) {
-    if (strcmp_P(msg, PSTR("HAPPY")) == 0 || strcmp_P(msg, PSTR("EXCITED")) == 0) moodFace = MOOD_HAPPY;
-    else if (strcmp_P(msg, PSTR("SAD")) == 0) moodFace = MOOD_SAD;
-    else if (strcmp_P(msg, PSTR("TIRED")) == 0) moodFace = MOOD_TIRED;
-    else if (strcmp_P(msg, PSTR("ANGRY")) == 0 || strcmp_P(msg, PSTR("ANNOYED")) == 0) moodFace = MOOD_ANGRY;
-    else if (strcmp_P(msg, PSTR("JEALOUS")) == 0) moodFace = MOOD_JEALOUS;
-    else if (strcmp_P(msg, PSTR("PLAYFUL")) == 0 || strcmp_P(msg, PSTR("CURIOUS")) == 0) moodFace = MOOD_PLAYFUL;
-    else if (strcmp_P(msg, PSTR("BORED")) == 0 || strcmp_P(msg, PSTR("PHILOSOPHICAL")) == 0) moodFace = MOOD_BORED;
-    else if (strcmp_P(msg, PSTR("SHY")) == 0) moodFace = MOOD_SHY;
-    else moodFace = MOOD_NEUTRAL;
-    needsRedraw = true;
   }
 }
 
