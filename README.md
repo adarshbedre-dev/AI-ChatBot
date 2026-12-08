@@ -1,6 +1,6 @@
 # PIPPO — AI Voice Assistant & Companion (Arduino Uno + FastAPI + Desktop App)
 
-**PIPPO** (*Paragon of Inescapable Pain, Pyres & Omega*) is a hardware-accelerated desktop AI voice companion powered by an **Arduino Uno**, a **`0.96"` monochrome I2C OLED (`128x64`)**, **Groq Whisper**, **Google Gemini**, **`edge-tts`**, and a **FastAPI + SQLite** backend with live WebSocket streaming, **Master Adarsh secret-code verification**, **desktop app/media control**, and **6 switchable character personalities** with custom voices, UI themes, and matching OLED faces.
+**PIPPO** (*Paragon of Inescapable Pain, Pyres & Omega*) is a hardware-accelerated desktop AI voice companion powered by an **Arduino Uno**, a **`0.96"` monochrome I2C OLED (`128x64`)**, **4-color status LEDs**, **Groq Whisper**, **Google Gemini**, **`edge-tts`**, and a **FastAPI + SQLite** backend with live WebSocket streaming, **Personal Bot Mode secret-code verification**, **desktop app/media/device control**, **screen vision**, **living emotion engine**, and **switchable character personalities** with custom voices, UI themes, and matching OLED faces.
 
 ---
 
@@ -8,12 +8,12 @@
 
 ```mermaid
 flowchart LR
-    HW["Arduino Uno (D2 Button + 0.96&quot; OLED)"] <-->|"115200 baud Serial"| Bridge["bridge.py (Controller & Audio)"]
-    Daemon["pippo_daemon.py (1-Tap Wake)"] -->|"Launches on D2 tap"| Launcher["launch_app.py (Edge/Chrome --app)"]
+    HW["Arduino Uno (D2 Button + 0.96-inch OLED + 4 LEDs)"] <-->|"115200 baud Serial"| Bridge["bridge.py (Controller & Audio)"]
+    Daemon["pippo_daemon.py / laptop_mode.py"] -->|"Launches Desktop App"| Launcher["launch_app.py (Edge/Chrome --app)"]
     Bridge -->|"16 kHz WAV"| STT["Groq Whisper (whisper-large-v3-turbo)"]
     STT --> Router["Prompt Router (voice_auth.py + personas.py)"]
     Router --> LLM["Google Gemini + Groq Fallback"]
-    LLM -->|"PIPPO Master Mode Only"| Tools["app_launcher.py (Apps, Web, Media Keys)"]
+    LLM -->|"Personal Bot Mode Only"| Tools["app_launcher.py (Apps, Web, Screen, LEDs, Mail)"]
     Bridge --> TTS["Edge-TTS (WordBoundary) / SAPI5 -> PCM"]
     TTS -->|"32-byte synced subtitle chunks"| HW
     Server["server.py (FastAPI + /ws/live)"] <--> Bridge
@@ -34,24 +34,29 @@ Starts every launch cleanly on **Main PIPPO**, while letting you switch characte
 
 | Character | Personality | Edge-TTS Voice (SAPI5 Fallback) | Desktop UI Theme & OLED Face | Scope |
 |---|---|---|---|---|
-| **Main PIPPO** (`pippo`) | Original PIPPO (Guest savage / Master Adarsh respectful) | `en-US-AnaNeural`, `+12Hz`, `+8%` (`zira`) | User's saved theme (`Cyber`, `Emerald`, `Sunset`, `Sakura`, `Light`) + classic eyes | **Full Master Mode + Apps/Media** |
+| **Main PIPPO** (`pippo`) | Original PIPPO (Guest savage / Personal Bot Mode friend with living emotions & boundaries) | `en-US-AnaNeural`, `+12Hz`, `+8%` (`zira`) | User's saved theme (`Cyber`, `Emerald`, `Sunset`, `Sakura`, `Light`) + classic eyes | **Full Personal Bot Mode + Apps/Media/Vision/LEDs** |
 | **Girlfriend** (`girlfriend`) | Teen sweetheart, deeply in love & concise | `en-US-JennyNeural`, `+20Hz`, `+4%` (`zira`) | **Blush Pink** + floating CSS hearts + heart OLED eyes | Conversational only |
 | **Tsundere** (`tsundere`) | Sharp outside, secretly caring | `en-US-AriaNeural`, `+14Hz`, `+10%` (`zira`) | **Crimson Berry** + angled brows & cheek blush | Conversational only |
 | **Best Friend** (`bro`) | Chill, funny, loyal guy bestie | `en-US-AndrewMultilingualNeural`, `-2Hz`, `+6%` (`david`) | **Electric Cobalt** + shades/sunglasses eyes | Conversational only |
 | **Mature** (`mature`) | Deep-voiced, calm & grounded adult confidant | `en-US-ChristopherNeural`, `-14Hz`, `-6%` (`david`) | **Champagne Obsidian** + calm half-lidded eyes | Conversational only |
 | **Rel. Coach** (`coach`) | Empathetic dating & relationship strategist | `en-US-AndrewNeural`, `0Hz`, `-2%` (`david`) | **Lavender Coral** + warm sparkle OLED eyes | Conversational only |
 
-### 3. Master Adarsh Code Auth & Guest Isolation ([voice_auth.py](voice_auth.py))
-- **Guest Mode (default on startup, reset & idle sleep):** Keeps PIPPO's sharp, witty, slightly savage attitude, hides/isolates prior Master memory, labels chats `GUEST`, and **locks** desktop app/website/media execution. Attempts to enable Master mode without the code are rejected in character.
-- **Verified Master Mode (`MASTER_CODE=1234`):** Saying or typing `"1234"` (or `"one two three four"`) masks the code as `[verified]` in UI/DB/OLED logs, unlocks `open_app`, `open_website`, and `media_control`, transitions PIPPO to a genuinely respectful **Master Adarsh** persona, and gently fades the UI into a royal-amber gradient (`Master Adarsh` badge).
-- **Voice Termination:** Saying *"Terminate the master mode"* (or *"Switch back to guest mode"*) immediately wipes Master RAM history, re-locks tools, and returns to Guest mode.
+### 3. Personal Bot Mode Auth & Guest Isolation ([voice_auth.py](voice_auth.py))
+- **Guest Mode (default on startup, reset & idle sleep):** Keeps PIPPO's sharp, witty, slightly savage attitude, hides/isolates prior Personal Mode memory, labels chats `GUEST`, and **locks** desktop app/website/media execution. Attempts to enable Personal Bot Mode without the code are rejected in character.
+- **Verified Personal Bot Mode (`MASTER_CODE=1234`):** Saying or typing `"1234"` (or `"one two three four"`) masks the code as `[verified]` in UI/DB/OLED logs, unlocks all desktop/device/LED/screen tools, transitions PIPPO to **Personal Bot Mode**, and gently fades the UI into a royal-amber gradient.
+- **Voice Termination:** Saying *"Terminate the master mode"* (or *"Switch back to guest mode"*) immediately wipes Personal Mode RAM history, re-locks tools, and returns to Guest mode.
 
-### 4. Standalone Desktop App & Instant Windows Launcher ([app_launcher.py](app_launcher.py), [launch_app.py](launch_app.py))
-- **Clean Assistant Workspace:** Centered large animated eyes, collapsible ChatGPT-style history sidebar (`☰`), compact `1–2` chat scrollable feed, browser `MediaRecorder` mic button, and `Ctrl+C` terminal teardown that cleanly shuts down the server and closes the isolated desktop app window tree.
-- **Dedicated `Apps & Media` Tab:** Instant Windows launching for Spotify, Chrome, Edge, VS Code, WhatsApp, Calculator, Notepad, File Explorer, Terminal, Settings, Paint, and Camera (`URI` / `shell:AppsFolder` AUMID), website/Google/YouTube launch, and zero-lag Win32 hardware media & volume keys (`user32.keybd_event`).
+### 4. Standalone Desktop App, Laptop-Only Mode & Windows Automation ([app_launcher.py](app_launcher.py), [launch_app.py](launch_app.py), [laptop_mode.py](laptop_mode.py))
+- **Clean Assistant Workspace:** Centered large animated eyes, collapsible ChatGPT-style history sidebar (`☰`), compact chat feed, browser `MediaRecorder` mic button, and `Ctrl+C` terminal teardown.
+- **Standalone Laptop-Only Mode (`laptop_mode.py`):** Run `python laptop_mode.py` (or `python laptop_mode.py --cli`) to use PIPPO purely on your laptop without Arduino hardware.
+- **Apps, Clock, Sound & Brightness:** Instant Windows launching for Spotify, Chrome, Edge, VS Code, WhatsApp, Calculator, Notepad, File Explorer, Terminal, Settings, Paint, Camera, and **Clock** (`clock_control` for Stopwatch & Timer), plus `device_control` for speaker volume and display brightness.
+- **WhatsApp, Email & Site Search:** Read recent WhatsApp Desktop messages (`read_whatsapp_messages`), place WhatsApp voice/video calls (`call_whatsapp`), send emails via SMTP or pre-filled Gmail compose (`send_email`), and search/ask directly inside sites like ChatGPT, Perplexity, YouTube, Google, and GitHub (`search_website`).
+- **Screen Vision & Coding Assistant:** Captures your screen on demand when you ask about what you're doing or debugging code—explaining what's wrong without writing code until asked, and only fixing the asked part.
+- **4-Color Arduino LED Control (`led_control`):** Supports Green (`D7`), Red (`D8`), Blue (`D9`), and Yellow (`D10`) individually, in combinations, with exclusions (e.g., *"turn on every LED except blue"*), `blink`, and `chase`.
+- **Living Emotion Engine ([pippo_life.py](pippo_life.py)):** Tracks PIPPO's dynamic mood, energy, warmth, and personal boundaries so he responds like a living companion rather than a servant.
 
 ### 5. Quota-Resilient Multi-Model AI & Synced Speech ([bridge.py](bridge.py))
-- **STT:** Groq Whisper (`whisper-large-v3-turbo`).
+- **STT:** Groq Whisper (`whisper-large-v3-turbo`) with `"Pippo"` wake-word prompt biasing & `"people"` misrecognition normalization.
 - **LLM Chain:** Google Gemini (`gemini-3.5-flash-lite` -> `gemini-flash-latest` -> `gemini-3.5-flash` -> `gemini-3.6-flash`) with automatic Groq failover (`openai/gpt-oss-20b`, `qwen/qwen3.8-27b`).
 - **TTS:** Microsoft `edge-tts` (`WordBoundary` timing + `ffmpeg` `24 kHz` PCM playback via `sounddevice`) with automatic offline `pyttsx3` SAPI5 fallback.
 
@@ -64,6 +69,7 @@ Starts every launch cleanly on **Main PIPPO**, while letting you switch characte
 | **Controller** | Arduino Uno over USB Serial (`115200` baud, auto-detected) |
 | **0.96" OLED (`0x3C`)** | `SDA -> A4`, `SCL -> A5`, `VCC -> 5V/3.3V`, `GND -> GND` (`100 kHz` I2C) |
 | **Push-to-Talk Button** | `D2` (`INPUT_PULLUP`) with external `10kΩ` pull-up resistor to `5V` and `100µF` capacitor to `GND` |
+| **4-Color Status LEDs** | `D7` (Green), `D8` (Red), `D9` (Blue), `D10` (Yellow) — each via a `220 Ω` resistor to LED Anode (`+`), Cathode (`−`) to `GND` |
 | **Audio** | Laptop/Host microphone & speakers (`sounddevice`) |
 
 > **Arduino Libraries Required:** `Wire`, `Adafruit_GFX`, `Adafruit_SSD1306`.
