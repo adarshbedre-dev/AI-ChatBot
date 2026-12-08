@@ -440,17 +440,45 @@ APP_TOOL_SPECS: list[dict[str, Any]] = [
     },
     {
         "name": "led_control",
-        "description": "Turn the external LED light connected to the Arduino ON, OFF, toggle, or blink.",
+        "description": (
+            "Control the 4 color LEDs on the Arduino: Green (D7 / 1), Red (D8 / 2), Blue (D9 / 3), Yellow (D10 / 4). "
+            "When turning ON or BLINKING specific colors (or 'all' with 'exclude'), ONLY the selected colors light up and others turn off."
+        ),
         "parameters": {
             "type": "object",
             "properties": {
                 "state": {
                     "type": "string",
-                    "enum": ["on", "off", "toggle", "blink"],
-                    "description": "Desired LED state: 'on', 'off', 'toggle', or 'blink'.",
+                    "enum": ["on", "off", "toggle", "blink", "chase"],
+                    "description": "Desired LED action: 'on', 'off', 'toggle', 'blink', or 'chase'.",
+                },
+                "leds": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "List of colors or numbers to control: 'green', 'red', 'blue', 'yellow', '1', '2', '3', '4', or 'all'.",
+                },
+                "exclude": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional list of colors or numbers to exclude (turn off) when using 'all' or combinations, e.g. ['blue'] for 'every led except blue'.",
                 },
             },
             "required": ["state"],
+        },
+    },
+    {
+        "name": "set_emotion",
+        "description": "Manually set the active character's emotion and OLED facial expression (happy, sad, tired, angry, jealous, playful, bored, shy, neutral).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "emotion": {
+                    "type": "string",
+                    "enum": ["neutral", "happy", "sad", "tired", "angry", "jealous", "playful", "bored", "shy"],
+                    "description": "Target emotion to display on the OLED and adopt in conversation.",
+                },
+            },
+            "required": ["emotion"],
         },
     },
 ]

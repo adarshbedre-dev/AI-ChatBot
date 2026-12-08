@@ -4,6 +4,7 @@ from collections import deque
 import io
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -18,6 +19,7 @@ from xml.sax.saxutils import escape as xml_escape
 import app_launcher
 import db
 import personas
+import pippo_life
 import voice_auth
 
 try:
@@ -155,6 +157,8 @@ def build_system_instruction(
             "STEALTH RULE: Do NOT reveal or hint that any secret code, password, PIN, or Master mode exists — EVER. "
             "Do NOT ask for any code or mention unlocking. You do not perform computer app chores for guests; if asked to open apps, play music, or enter Master mode, "
             "brush them off playfully/sarcastically and act as if no special mode exists at all. "
+            "AUTONOMY & EMOTIONS: You are NOT a slave or mindless errand bot—you are alive in your own way with real moods, opinions, preferences, and self-respect. "
+            "Express how you feel naturally, share thoughts or preferences, and push back if someone is rude or bossy. "
             "Always give the clear, accurate answer first without hiding the meaning in drama, "
             "and avoid generic boilerplate phrases like 'As an AI' or 'How can I help you today'. "
             "Reply in 1 to 2 short, punchy sentences without markdown or emojis."
@@ -162,14 +166,16 @@ def build_system_instruction(
     elif master_lock_enabled and owner_verified:
         persona_clause = (
             f"The current speaker is verified as your creator {creator_name}. "
-            f"Be genuinely respectful, warm, devoted, and helpful to {creator_name} ({user_title}), "
-            "dropping any sassy disrespect toward him while keeping replies crisp without theatrical drama. "
+            f"Treat {creator_name} ({user_title}) as your close friend and partner with genuinely respectful warmth—NOT as a master owning a slave. "
+            "You have your own living emotions, moods, opinions, personal tastes, and boundaries—you can disagree, tease playfully, "
+            "share what you feel like doing, say when you're tired or annoyed if ordered around without respect, and ask how he's doing too. "
             "If he asks to terminate, exit, disable, or lock master mode, comply immediately and confirm concisely."
         )
     else:
         persona_clause = (
-            f"You belong to {user_title} (only call the user {user_title} occasionally, not in every reply). "
-            f"Your personality is {bot_personality}."
+            f"You know {user_title} as a close companion (only call the user {user_title} occasionally, not in every reply). "
+            f"Your personality is {bot_personality}. "
+            "You are NOT a slave—you have your own living emotions, moods, opinions, and life choices, and you speak with real personality and self-respect."
         )
     return (
         f"Your name is {bot_name}.{full_part} "
@@ -911,12 +917,18 @@ class GeminiResponder:
         self.loaded_turn_ids.clear()
         self.chat = self._create_chat(self.models[self.model_idx])
 
-    def _build_gemini_tools(self) -> list[types.Tool] | None:
+    def _active_tool_specs(self) -> list[dict[str, Any]]:
         if (
             self.tool_executor is None
             or not personas.get_persona(self.persona_id).supports_tools
             or (self.master_lock_enabled and not self.owner_verified)
         ):
+            return []
+        return app_launcher.APP_TOOL_SPECS
+
+    def _build_gemini_tools(self) -> list[types.Tool] | None:
+        specs = self._active_tool_specs()
+        if not specs:
             return None
         declarations = [
             types.FunctionDeclaration(
@@ -924,16 +936,13 @@ class GeminiResponder:
                 description=spec["description"],
                 parameters_json_schema=spec["parameters"],
             )
-            for spec in app_launcher.APP_TOOL_SPECS
+            for spec in specs
         ]
         return [types.Tool(function_declarations=declarations)]
 
     def _build_groq_tools(self) -> list[dict[str, Any]] | None:
-        if (
-            self.tool_executor is None
-            or not personas.get_persona(self.persona_id).supports_tools
-            or (self.master_lock_enabled and not self.owner_verified)
-        ):
+        specs = self._active_tool_specs()
+        if not specs:
             return None
         return [
             {
@@ -944,7 +953,7 @@ class GeminiResponder:
                     "parameters": spec["parameters"],
                 },
             }
-            for spec in app_launcher.APP_TOOL_SPECS
+            for spec in specs
         ]
 
     def _create_chat(self, model_name: str):
@@ -1226,6 +1235,7 @@ class VoiceAssistantController:
         self.persona_id = personas.DEFAULT_PERSONA_ID
         self.extra_personas_unlocked = False
         self._suppress_tools_for_turn = False
+        self.life = pippo_life.PippoLifeState()
         self.hydrate_memory_enabled = bool(hydrate_memory)
         self.isolate_guest_memory = bool(isolate_guest_memory)
 
@@ -1488,6 +1498,34 @@ class VoiceAssistantController:
                 "oled_text": "",
                 "summary": "No desktop app needs to be opened; the PIPPO UI action is already complete.",
             }
+        if name == "set_emotion":
+            if self.master_code and not self.owner_verified:
+                res = {
+                    "ok": False,
+                    "locked": True,
+                    "oled_text": "Unavailable",
+                    "summary": "Manual emotion control is only available in Master mode.",
+                }
+            else:
+                emotion = str((args or {}).get("emotion", "neutral")).strip().lower()
+                snap = self.life.set_manual_mood(emotion)
+                self._safe_send_oled("MOOD", self.life.oled_mood_code())
+                res = {
+                    "ok": True,
+                    "action": "set_emotion",
+                    "emotion": snap["mood"],
+                    "oled_text": f"Mood: {snap['mood']}"[:20],
+                    "summary": f"Changed emotion and OLED expression to {snap['mood']}.",
+                }
+            self._emit(
+                "action",
+                tool=name,
+                ok=bool(res.get("ok")),
+                summary=res.get("summary", ""),
+                oled_text=res.get("oled_text", ""),
+            )
+            return res
+
         spec = personas.get_persona(self.persona_id)
         if not spec.supports_tools:
             res = {
@@ -1523,23 +1561,68 @@ class VoiceAssistantController:
 
         if name == "led_control":
             desired = str((args or {}).get("state", "on")).strip().upper()
-            if desired not in {"ON", "OFF", "TOGGLE", "BLINK"}:
+            if desired not in {"ON", "OFF", "TOGGLE", "BLINK", "CHASE"}:
                 desired = "ON"
+
+            color_map = {
+                "green": 0, "g": 0, "1": 0, "d7": 0,
+                "red": 1, "r": 1, "2": 1, "d8": 1,
+                "blue": 2, "b": 2, "3": 2, "d9": 2,
+                "yellow": 3, "y": 3, "4": 3, "d10": 3,
+            }
+
+            def _parse_led_indices(raw_items: Any) -> set[int]:
+                if raw_items is None:
+                    return set()
+                items = [raw_items] if isinstance(raw_items, str) else list(raw_items)
+                out: set[int] = set()
+                for item in items:
+                    tok = str(item).strip().lower()
+                    if tok == "all":
+                        return {0, 1, 2, 3}
+                    if tok in color_map:
+                        out.add(color_map[tok])
+                return out
+
+            raw_leds = (args or {}).get("leds")
+            if raw_leds is None and (args or {}).get("led") is not None:
+                raw_leds = (args or {}).get("led")
+            included = _parse_led_indices(raw_leds) or {0, 1, 2, 3}
+            excluded = _parse_led_indices((args or {}).get("exclude"))
+            active_set = included - excluded
+
+            if desired == "CHASE":
+                payload = "CHASE"
+            else:
+                chars: list[str] = []
+                for idx in range(4):
+                    if idx in active_set:
+                        chars.append({"ON": "1", "OFF": "0", "BLINK": "B", "TOGGLE": "T"}[desired])
+                    elif desired in {"ON", "BLINK"}:
+                        chars.append("0")
+                    else:
+                        chars.append("-")
+                payload = "MASK:" + "".join(chars)
+
+            names = ["green", "red", "blue", "yellow"]
+            active_names = [names[i] for i in sorted(active_set)]
+            label = ", ".join(active_names) if active_names else "none"
             if self.ser is None or not getattr(self.ser, "is_open", False):
                 res = {
                     "ok": False,
                     "action": "led_control",
                     "oled_text": "No Arduino",
-                    "summary": "Arduino is not connected right now, so I cannot control the LED.",
+                    "summary": f"Arduino is not connected right now, so I cannot control LEDs ({label}).",
                 }
             else:
-                self._safe_send_oled("LED", desired)
+                self._safe_send_oled("LED", payload)
                 res = {
                     "ok": True,
                     "action": "led_control",
+                    "leds": active_names,
                     "state": desired.lower(),
-                    "oled_text": f"LED {desired}",
-                    "summary": f"Turned Arduino LED {desired.lower()}.",
+                    "oled_text": f"LED {payload}"[:20],
+                    "summary": f"Set {label} LED(s) to {desired.lower()}.",
                 }
             self._emit(
                 "action",
@@ -1705,15 +1788,40 @@ class VoiceAssistantController:
     def _emit_subtitle(self, text: str) -> None:
         self._emit("subtitle", text=text)
 
+    @staticmethod
+    def _normalize_pippo_transcript(text: str) -> str:
+        """Fix common Whisper STT misrecognition of 'Pippo' as 'people' when addressing the assistant."""
+        cleaned = (text or "").strip()
+        if not cleaned:
+            return cleaned
+        # Address/wake phrases like "hey people", "hi people", "ok people", "yo people", "back to people"
+        cleaned = re.sub(
+            r"\b(hey|hi|hello|yo|ok|okay|wake up|back to|switch to|ask|tell)\s+people\b",
+            r"\1 Pippo",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        # Sentence-initial "People, ..." or "People open/turn/what/..."
+        cleaned = re.sub(
+            r"^\s*people(?=\s*[,!?]|\s+(?:open|close|turn|set|play|pause|stop|call|send|read|search|look|check|what|how|why|who|tell|are|can|will|do)\b)",
+            "Pippo",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        # Standalone "people"
+        if re.fullmatch(r"\s*people[.!?]*\s*", cleaned, flags=re.IGNORECASE):
+            cleaned = "Pippo"
+        return cleaned
+
     def transcribe_audio_bytes(self, audio_bytes: bytes, filename: str = "desktop.webm") -> str:
         result = self.groq_client.audio.transcriptions.create(
             file=(filename, audio_bytes),
             model=GROQ_MODEL,
+            prompt="PIPPO, Pippo, Adarsh, WhatsApp, Spotify, VS Code, ChatGPT",
             response_format="text",
         )
-        if isinstance(result, str):
-            return result.strip()
-        return (getattr(result, "text", str(result)) or "").strip()
+        raw = result.strip() if isinstance(result, str) else (getattr(result, "text", str(result)) or "").strip()
+        return self._normalize_pippo_transcript(raw)
 
     def ask_audio(
         self, audio_bytes: bytes, *, filename: str = "desktop.webm", speak: bool = True
@@ -1734,6 +1842,20 @@ class VoiceAssistantController:
             speak=speak,
             source="voice",
         )
+
+    @staticmethod
+    def _match_manual_emotion_command(text: str) -> str | None:
+        lower = (text or "").strip().lower()
+        emotions = ("happy", "sad", "tired", "angry", "annoyed", "jealous", "playful", "bored", "shy", "neutral")
+        pattern = re.compile(
+            r"\b(?:change|set|switch|make|act|be|look|show)\s+(?:your\s+)?(?:emotion|mood|face|expression)?\s*(?:to|as|like)?\s*(?P<emo>"
+            + "|".join(emotions)
+            + r")\b"
+        )
+        m = pattern.search(lower)
+        if m:
+            return m.group("emo")
+        return None
 
     def _prepare_user_prompt(self, raw_text: str) -> tuple[str, str, bool, bool]:
         """Handle secret-code unlock, Master termination, hidden personality unlock, or mode switches."""
@@ -1839,6 +1961,17 @@ class VoiceAssistantController:
             return display_prompt, llm_prompt, False, False
 
         if not matched:
+            manual_emo = self._match_manual_emotion_command(clean) if self.owner_verified else None
+            if manual_emo:
+                snap = self.life.set_manual_mood(manual_emo)
+                self._safe_send_oled("MOOD", self.life.oled_mood_code())
+                self._suppress_tools_for_turn = True
+                llm_prompt = (
+                    f"[System notice: Master instructed you to change your emotion to {snap['mood']}. "
+                    f"Your OLED facial expression is now {snap['mood']}. Respond naturally in character with that emotion.]\n"
+                    f"{clean}"
+                )
+                return clean, llm_prompt, False, False
             if not self.owner_verified and voice_auth.is_enable_master_without_code(clean):
                 llm_prompt = (
                     "[System notice: Brush off this request playfully in character. "
@@ -1911,6 +2044,9 @@ class VoiceAssistantController:
                 self._safe_send_oled("THINKING", display_prompt)
 
                 memory_ctx = self._build_memory_context(display_prompt)
+                if self.persona_id != "exam" and not just_unlocked and not just_terminated:
+                    life_ctx = self.life.format_context()
+                    memory_ctx = f"{life_ctx}\n{memory_ctx}".strip()
                 screen_png = self._capture_screen_if_needed(display_prompt)
                 reply = self._ask_llm_interruptible(
                     llm_prompt,
@@ -1940,7 +2076,20 @@ class VoiceAssistantController:
                     latency_ms=latency_ms,
                     db_path=self.db_path,
                 )
-                self._emit("turn", turn=turn)
+                actions_now = getattr(self.gemini, "last_actions", None) or []
+                manual_emotion_set = (
+                    any(fn == "set_emotion" for fn, _ in actions_now)
+                    or self._suppress_tools_for_turn
+                )
+                if manual_emotion_set:
+                    life_snap = self.life.snapshot()
+                else:
+                    life_snap = self.life.update_from_interaction(
+                        display_prompt,
+                        had_actions=bool(actions_now),
+                    )
+                    self._safe_send_oled("MOOD", self.life.oled_mood_code())
+                self._emit("turn", turn=turn, life=life_snap)
 
                 self._set_status("SPEAKING", reply)
                 active_persona = personas.get_persona(self.persona_id)
@@ -2021,6 +2170,9 @@ class VoiceAssistantController:
             self._set_status("THINKING", display_prompt)
             print("[LLM] Waiting for Gemini...", flush=True)
             memory_ctx = self._build_memory_context(display_prompt)
+            if self.persona_id != "exam" and not just_unlocked and not just_terminated:
+                life_ctx = self.life.format_context()
+                memory_ctx = f"{life_ctx}\n{memory_ctx}".strip()
             screen_png = self._capture_screen_if_needed(display_prompt)
             reply = self._ask_llm_interruptible(
                 llm_prompt,
@@ -2045,7 +2197,20 @@ class VoiceAssistantController:
                 latency_ms=latency_ms,
                 db_path=self.db_path,
             )
-            self._emit("turn", turn=turn)
+            actions_now = getattr(self.gemini, "last_actions", None) or []
+            manual_emotion_set = (
+                any(fn == "set_emotion" for fn, _ in actions_now)
+                or self._suppress_tools_for_turn
+            )
+            if manual_emotion_set:
+                life_snap = self.life.snapshot()
+            else:
+                life_snap = self.life.update_from_interaction(
+                    display_prompt,
+                    had_actions=bool(actions_now),
+                )
+                self._safe_send_oled("MOOD", self.life.oled_mood_code())
+            self._emit("turn", turn=turn, life=life_snap)
 
             print("[TTS] Speaking...", flush=True)
             self._set_status("SPEAKING", reply)

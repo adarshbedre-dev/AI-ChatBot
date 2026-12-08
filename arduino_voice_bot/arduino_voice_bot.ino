@@ -2,12 +2,22 @@
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
 #include <string.h>
+#ifdef __AVR__
+#include <avr/pgmspace.h>
+#else
+#ifndef PSTR
+#define PSTR(s) (s)
+#define strcmp_P strcmp
+#define strncmp_P strncmp
+#endif
+#endif
 
 #define SCREEN_WIDTH 128
 #define SCREEN_HEIGHT 64
 #define OLED_ADDR 0x3C
 #define BTN_PIN 2
-#define LED_PIN 7
+#define NUM_LEDS 4
+const uint8_t LED_PINS[NUM_LEDS] = {7, 8, 9, 10};
 
 Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
 
@@ -34,8 +44,21 @@ enum PersonaFace : uint8_t {
   FACE_EXAM = 6
 };
 
+enum MoodFace : uint8_t {
+  MOOD_NEUTRAL = 0,
+  MOOD_HAPPY = 1,
+  MOOD_SAD = 2,
+  MOOD_TIRED = 3,
+  MOOD_ANGRY = 4,
+  MOOD_JEALOUS = 5,
+  MOOD_PLAYFUL = 6,
+  MOOD_BORED = 7,
+  MOOD_SHY = 8
+};
+
 BotState currentState = STATE_SLEEP;
 PersonaFace personaFace = FACE_PIPPO;
+MoodFace moodFace = MOOD_NEUTRAL;
 bool lastBtnState = HIGH;
 
 #define RELEASE_COOLDOWN_MS 700UL
@@ -43,9 +66,9 @@ bool lastBtnState = HIGH;
 #define THINKING_TIMEOUT_MS 18000UL
 #define ACTION_HOLD_MS 2200UL
 
-char serialBuf[92];
+char serialBuf[68];
 uint8_t serialIdx = 0;
-char bodyBuf[84] = "";
+char bodyBuf[48] = "";
 
 int16_t curSlide = 0;     // 0 = centered big eyes, 100 = compact top eyes
 int16_t targetSlide = 0;
@@ -59,9 +82,46 @@ uint8_t animPhase = 0;
 
 unsigned long lastReleaseTime = 0;
 unsigned long lastPressTime = 0;
-bool ledState = false;
-bool ledBlink = false;
+bool ledStates[NUM_LEDS] = {false, false, false, false};
+bool ledBlinks[NUM_LEDS] = {false, false, false, false};
+bool ledChase = false;
+uint8_t ledChaseIdx = 0;
 unsigned long lastLedBlinkMs = 0;
+
+void applyLedAction(int8_t idx, const char* act) {
+  if (strcmp_P(act, PSTR("CHASE")) == 0) {
+    ledChase = true;
+    ledChaseIdx = 0;
+    for (uint8_t i = 0; i < NUM_LEDS; i++) {
+      ledBlinks[i] = false;
+      ledStates[i] = (i == 0);
+      digitalWrite(LED_PINS[i], ledStates[i] ? HIGH : LOW);
+    }
+    lastLedBlinkMs = millis();
+    return;
+  }
+  ledChase = false;
+  uint8_t start = (idx < 0) ? 0 : (uint8_t)idx;
+  uint8_t end = (idx < 0) ? (NUM_LEDS - 1) : (uint8_t)idx;
+  for (uint8_t i = start; i <= end; i++) {
+    if (strcmp_P(act, PSTR("ON")) == 0) {
+      ledBlinks[i] = false;
+      ledStates[i] = true;
+      digitalWrite(LED_PINS[i], HIGH);
+    } else if (strcmp_P(act, PSTR("OFF")) == 0) {
+      ledBlinks[i] = false;
+      ledStates[i] = false;
+      digitalWrite(LED_PINS[i], LOW);
+    } else if (strcmp_P(act, PSTR("TOGGLE")) == 0) {
+      ledBlinks[i] = false;
+      ledStates[i] = !ledStates[i];
+      digitalWrite(LED_PINS[i], ledStates[i] ? HIGH : LOW);
+    } else if (strcmp_P(act, PSTR("BLINK")) == 0) {
+      ledBlinks[i] = true;
+      lastLedBlinkMs = millis();
+    }
+  }
+}
 
 static int16_t lerpInt(int16_t a, int16_t b, int16_t t) {
   return a + ((b - a) * t) / 100;
@@ -277,6 +337,48 @@ void drawEmoFrame() {
     display.fillRoundRect(rx + dx, ry, ew, rh, er, SSD1306_WHITE);
   }
 
+  // Mood emotion overlays on OLED when centered & awake
+  if (isAwakeNeutral && curSlide < 30 && lh >= 12 && rh >= 12 && moodFace != MOOD_NEUTRAL) {
+    if (moodFace == MOOD_HAPPY) {
+      display.fillCircle(lx + dx + ew / 2, ly + lh + 2, ew / 2 + 2, SSD1306_BLACK);
+      display.fillCircle(rx + dx + ew / 2, ry + rh + 2, ew / 2 + 2, SSD1306_BLACK);
+      display.fillRoundRect(56 + dx, 52, 16, 6, 3, SSD1306_WHITE);
+      display.fillRect(56 + dx, 51, 16, 2, SSD1306_BLACK);
+    } else if (moodFace == MOOD_SAD) {
+      display.fillTriangle(lx + dx, ly, lx + dx + ew, ly, lx + dx, ly + 11, SSD1306_BLACK);
+      display.fillTriangle(rx + dx, ry, rx + dx + ew, ry, rx + dx + ew, ry + 11, SSD1306_BLACK);
+      display.fillCircle(lx + dx + 5, ly + lh + 3, 2, SSD1306_WHITE);
+      display.fillRoundRect(58 + dx, 55, 12, 4, 2, SSD1306_WHITE);
+      display.fillRect(58 + dx, 57, 12, 3, SSD1306_BLACK);
+    } else if (moodFace == MOOD_TIRED) {
+      display.fillRect(lx + dx, ly, ew, lh / 2, SSD1306_BLACK);
+      display.fillRect(rx + dx, ry, ew, rh / 2, SSD1306_BLACK);
+      display.fillRoundRect(60 + dx, 54, 8, 2, 1, SSD1306_WHITE);
+    } else if (moodFace == MOOD_ANGRY) {
+      display.fillTriangle(lx + dx, ly, lx + dx + ew, ly, lx + dx + ew, ly + 11, SSD1306_BLACK);
+      display.fillTriangle(rx + dx, ry, rx + dx + ew, ry, rx + dx, ry + 11, SSD1306_BLACK);
+      display.fillRect(57 + dx, 54, 14, 2, SSD1306_WHITE);
+    } else if (moodFace == MOOD_JEALOUS) {
+      display.fillRect(lx + dx, ly, ew, lh / 3, SSD1306_BLACK);
+      display.fillRect(rx + dx, ry, ew, rh / 3, SSD1306_BLACK);
+      display.fillTriangle(lx + dx, ly, lx + dx + ew, ly, lx + dx + ew, ly + 7, SSD1306_BLACK);
+      display.fillTriangle(rx + dx, ry, rx + dx + ew, ry, rx + dx, ry + 7, SSD1306_BLACK);
+      display.fillRect(59 + dx, 53, 10, 2, SSD1306_WHITE);
+    } else if (moodFace == MOOD_PLAYFUL) {
+      display.fillRect(rx + dx, ry + 4, ew, rh - 10, SSD1306_BLACK);
+      display.fillRoundRect(58 + dx, 53, 12, 4, 2, SSD1306_WHITE);
+      display.fillRect(58 + dx, 52, 12, 2, SSD1306_BLACK);
+    } else if (moodFace == MOOD_BORED) {
+      display.fillRect(lx + dx, ly, ew, (lh * 2) / 5, SSD1306_BLACK);
+      display.fillRect(rx + dx, ry, ew, (rh * 2) / 5, SSD1306_BLACK);
+      display.fillRect(58 + dx, 54, 12, 2, SSD1306_WHITE);
+    } else if (moodFace == MOOD_SHY) {
+      display.fillRect(lx + dx + 3, ey + eh + 4, 8, 2, SSD1306_WHITE);
+      display.fillRect(rx + dx + ew - 11, ey + eh + 4, 8, 2, SSD1306_WHITE);
+      display.fillRoundRect(60 + dx, 53, 8, 3, 1, SSD1306_WHITE);
+    }
+  }
+
   // Character-specific OLED face styling (FACE_PIPPO stays untouched)
   if (personaFace != FACE_PIPPO && isAwakeNeutral && curSlide < 30 && lh >= 12 && rh >= 12) {
     if (personaFace == FACE_GIRLFRIEND) {
@@ -468,43 +570,72 @@ void handleSerialCommand(char* line) {
     return;
   }
 
-  if (strcmp(status, "READY") == 0) {
+  if (strcmp_P(status, PSTR("READY")) == 0) {
     transitionTo(STATE_READY, "");
-  } else if (strcmp(status, "BOOTING") == 0) {
+  } else if (strcmp_P(status, PSTR("BOOTING")) == 0) {
     transitionTo(STATE_WAKING_SLEEP, "");
-  } else if (strcmp(status, "THINKING") == 0) {
+  } else if (strcmp_P(status, PSTR("THINKING")) == 0) {
     transitionTo(STATE_THINKING, "");
-  } else if (strcmp(status, "SPEAKING") == 0) {
+  } else if (strcmp_P(status, PSTR("SPEAKING")) == 0) {
     transitionTo(STATE_SPEAKING, msg);
-  } else if (strcmp(status, "ACTION") == 0) {
+  } else if (strcmp_P(status, PSTR("ACTION")) == 0) {
     transitionTo(STATE_ACTION, msg);
-  } else if (strcmp(status, "PERSONA") == 0) {
+  } else if (strcmp_P(status, PSTR("PERSONA")) == 0) {
     int p = atoi(msg);
     if (p >= 0 && p <= 6) {
       personaFace = (PersonaFace)p;
       needsRedraw = true;
     }
-  } else if (strcmp(status, "ERROR") == 0) {
+  } else if (strcmp_P(status, PSTR("ERROR")) == 0) {
     transitionTo(STATE_ERROR, msg);
-  } else if (strcmp(status, "SLEEP") == 0 || strcmp(status, "OFFLINE") == 0) {
+  } else if (strcmp_P(status, PSTR("SLEEP")) == 0 || strcmp_P(status, PSTR("OFFLINE")) == 0) {
     transitionTo(STATE_SLEEP, "");
-  } else if (strcmp(status, "LED") == 0) {
-    if (strcmp(msg, "ON") == 0) {
-      ledBlink = false;
-      ledState = true;
-      digitalWrite(LED_PIN, HIGH);
-    } else if (strcmp(msg, "OFF") == 0) {
-      ledBlink = false;
-      ledState = false;
-      digitalWrite(LED_PIN, LOW);
-    } else if (strcmp(msg, "TOGGLE") == 0) {
-      ledBlink = false;
-      ledState = !ledState;
-      digitalWrite(LED_PIN, ledState ? HIGH : LOW);
-    } else if (strcmp(msg, "BLINK") == 0) {
-      ledBlink = true;
-      lastLedBlinkMs = millis();
+  } else if (strcmp_P(status, PSTR("LED")) == 0) {
+    if (strncmp_P(msg, PSTR("MASK:"), 5) == 0) {
+      const char* m = msg + 5;
+      ledChase = false;
+      for (uint8_t i = 0; i < NUM_LEDS && m[i] != '\0'; i++) {
+        char ch = m[i];
+        if (ch == '1') {
+          ledBlinks[i] = false;
+          ledStates[i] = true;
+          digitalWrite(LED_PINS[i], HIGH);
+        } else if (ch == '0') {
+          ledBlinks[i] = false;
+          ledStates[i] = false;
+          digitalWrite(LED_PINS[i], LOW);
+        } else if (ch == 'B') {
+          ledBlinks[i] = true;
+          lastLedBlinkMs = millis();
+        } else if (ch == 'T') {
+          ledBlinks[i] = false;
+          ledStates[i] = !ledStates[i];
+          digitalWrite(LED_PINS[i], ledStates[i] ? HIGH : LOW);
+        }
+      }
+    } else {
+      const char* colon = strchr(msg, ':');
+      if (colon != nullptr) {
+        int8_t idx = -1;
+        if (msg[0] >= '1' && msg[0] <= '4' && (msg + 1) == colon) {
+          idx = (int8_t)(msg[0] - '1');
+        }
+        applyLedAction(idx, colon + 1);
+      } else {
+        applyLedAction(-1, msg);
+      }
     }
+  } else if (strcmp_P(status, PSTR("MOOD")) == 0) {
+    if (strcmp_P(msg, PSTR("HAPPY")) == 0 || strcmp_P(msg, PSTR("EXCITED")) == 0) moodFace = MOOD_HAPPY;
+    else if (strcmp_P(msg, PSTR("SAD")) == 0) moodFace = MOOD_SAD;
+    else if (strcmp_P(msg, PSTR("TIRED")) == 0) moodFace = MOOD_TIRED;
+    else if (strcmp_P(msg, PSTR("ANGRY")) == 0 || strcmp_P(msg, PSTR("ANNOYED")) == 0) moodFace = MOOD_ANGRY;
+    else if (strcmp_P(msg, PSTR("JEALOUS")) == 0) moodFace = MOOD_JEALOUS;
+    else if (strcmp_P(msg, PSTR("PLAYFUL")) == 0 || strcmp_P(msg, PSTR("CURIOUS")) == 0) moodFace = MOOD_PLAYFUL;
+    else if (strcmp_P(msg, PSTR("BORED")) == 0 || strcmp_P(msg, PSTR("PHILOSOPHICAL")) == 0) moodFace = MOOD_BORED;
+    else if (strcmp_P(msg, PSTR("SHY")) == 0) moodFace = MOOD_SHY;
+    else moodFace = MOOD_NEUTRAL;
+    needsRedraw = true;
   }
 }
 
@@ -626,8 +757,10 @@ void updateAnimations(unsigned long now) {
 void setup() {
   Serial.begin(115200);
   pinMode(BTN_PIN, INPUT_PULLUP); // External 10k pull-up + internal pull-up + 100uF cap to GND
-  pinMode(LED_PIN, OUTPUT);
-  digitalWrite(LED_PIN, LOW);
+  for (uint8_t i = 0; i < NUM_LEDS; i++) {
+    pinMode(LED_PINS[i], OUTPUT);
+    digitalWrite(LED_PINS[i], LOW);
+  }
 
   if (!display.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR)) {
     while (true); // Halt if OLED not detected
@@ -652,10 +785,28 @@ void loop() {
   bool currentBtn = digitalRead(BTN_PIN);
   unsigned long now = millis();
 
-  if (ledBlink && (now - lastLedBlinkMs >= 350)) {
-    lastLedBlinkMs = now;
-    ledState = !ledState;
-    digitalWrite(LED_PIN, ledState ? HIGH : LOW);
+  if (now - lastLedBlinkMs >= 300) {
+    bool anyActive = ledChase;
+    for (uint8_t i = 0; i < NUM_LEDS; i++) {
+      if (ledBlinks[i]) anyActive = true;
+    }
+    if (anyActive) {
+      lastLedBlinkMs = now;
+      if (ledChase) {
+        ledChaseIdx = (ledChaseIdx + 1) % NUM_LEDS;
+        for (uint8_t i = 0; i < NUM_LEDS; i++) {
+          ledStates[i] = (i == ledChaseIdx);
+          digitalWrite(LED_PINS[i], ledStates[i] ? HIGH : LOW);
+        }
+      } else {
+        for (uint8_t i = 0; i < NUM_LEDS; i++) {
+          if (ledBlinks[i]) {
+            ledStates[i] = !ledStates[i];
+            digitalWrite(LED_PINS[i], ledStates[i] ? HIGH : LOW);
+          }
+        }
+      }
+    }
   }
 
   // Only allow press if cooldown after last release has finished
