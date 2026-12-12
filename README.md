@@ -1,6 +1,6 @@
 # PIPPO — AI Voice Assistant & Companion (Arduino Uno + FastAPI + Desktop App)
 
-**PIPPO** (*Paragon of Inescapable Pain, Pyres & Omega*) is a hardware-accelerated desktop AI voice companion powered by an **Arduino Uno**, a **`0.96"` monochrome I2C OLED (`128x64`)**, **4-color status LEDs**, **Groq Whisper**, **Google Gemini**, **`edge-tts`**, and a **FastAPI + SQLite** backend with live WebSocket streaming, **Personal Bot Mode secret-code verification**, **desktop app/media/device control**, **screen vision**, **living emotion engine**, and **switchable character personalities** with custom voices, UI themes, and matching OLED faces.
+**PIPPO** (*Paragon of Inescapable Pain, Pyres & Omega*) is a hardware-accelerated desktop AI voice companion powered by an **Arduino Uno**, a **`0.96"` monochrome I2C OLED (`128x64`)**, **4-color status LEDs**, **Groq Whisper**, **Google Gemini**, **`edge-tts`**, and a **FastAPI + SQLite** backend with live WebSocket streaming, **Personal Bot Mode secret-code verification**, **desktop app/media/device control**, **screen vision**, **living emotion engine**.
 
 ---
 
@@ -11,7 +11,7 @@ flowchart LR
     HW["Arduino Uno (D2 Button + 0.96-inch OLED + 4 LEDs)"] <-->|"115200 baud Serial"| Bridge["bridge.py (Controller & Audio)"]
     Daemon["pippo_daemon.py / laptop_mode.py"] -->|"Launches Desktop App"| Launcher["launch_app.py (Edge/Chrome --app)"]
     Bridge -->|"16 kHz WAV"| STT["Groq Whisper (whisper-large-v3-turbo)"]
-    STT --> Router["Prompt Router (voice_auth.py + personas.py)"]
+    STT --> Router["Prompt Router (voice_auth.py)"]
     Router --> LLM["Google Gemini + Groq Fallback"]
     LLM -->|"Personal Bot Mode Only"| Tools["app_launcher.py (Apps, Web, Screen, LEDs, Mail)"]
     Bridge --> TTS["Edge-TTS (WordBoundary) / SAPI5 -> PCM"]
@@ -29,24 +29,12 @@ flowchart LR
 - Animated rounded eyes (`Adafruit_SSD1306`) with natural blinking, glancing, sleepy `Zzz`, one-eye `PEEK`, grumpy `DISTURBED` wiggle, listening equalizer bars, thinking brows/dots, `ACTION|` confirmation smiles, and chunked `4`-line live subtitles synced to speech.
 - Ultra-lean static C buffers (`806` bytes dynamic RAM / `39%` on ATmega328P) for flicker-free, crash-free Uno performance.
 
-### 2. Switchable Character Personalities & Custom Voices ([personas.py](personas.py))
-Starts every launch cleanly on **Main PIPPO**, while letting you switch characters seamlessly via **Desktop UI chips** or **voice/text commands** (e.g. *"Switch to girlfriend mode"*, *"Activate tsundere"*, *"Be my best friend"*, *"Go back to main Pippo"*):
-
-| Character | Personality | Edge-TTS Voice (SAPI5 Fallback) | Desktop UI Theme & OLED Face | Scope |
-|---|---|---|---|---|
-| **Main PIPPO** (`pippo`) | Original PIPPO (Guest savage / Personal Bot Mode friend with living emotions & boundaries) | `en-US-AnaNeural`, `+12Hz`, `+8%` (`zira`) | User's saved theme (`Cyber`, `Emerald`, `Sunset`, `Sakura`, `Light`) + classic eyes | **Full Personal Bot Mode + Apps/Media/Vision/LEDs** |
-| **Girlfriend** (`girlfriend`) | Teen sweetheart, deeply in love & concise | `en-US-JennyNeural`, `+20Hz`, `+4%` (`zira`) | **Blush Pink** + floating CSS hearts + heart OLED eyes | Conversational only |
-| **Tsundere** (`tsundere`) | Sharp outside, secretly caring | `en-US-AriaNeural`, `+14Hz`, `+10%` (`zira`) | **Crimson Berry** + angled brows & cheek blush | Conversational only |
-| **Best Friend** (`bro`) | Chill, funny, loyal guy bestie | `en-US-AndrewMultilingualNeural`, `-2Hz`, `+6%` (`david`) | **Electric Cobalt** + shades/sunglasses eyes | Conversational only |
-| **Mature** (`mature`) | Deep-voiced, calm & grounded adult confidant | `en-US-ChristopherNeural`, `-14Hz`, `-6%` (`david`) | **Champagne Obsidian** + calm half-lidded eyes | Conversational only |
-| **Rel. Coach** (`coach`) | Empathetic dating & relationship strategist | `en-US-AndrewNeural`, `0Hz`, `-2%` (`david`) | **Lavender Coral** + warm sparkle OLED eyes | Conversational only |
-
-### 3. Personal Bot Mode Auth & Guest Isolation ([voice_auth.py](voice_auth.py))
+### 2. Personal Bot Mode Auth & Guest Isolation ([voice_auth.py](voice_auth.py))
 - **Guest Mode (default on startup, reset & idle sleep):** Keeps PIPPO's sharp, witty, slightly savage attitude, hides/isolates prior Personal Mode memory, labels chats `GUEST`, and **locks** desktop app/website/media execution. Attempts to enable Personal Bot Mode without the code are rejected in character.
 - **Verified Personal Bot Mode (`MASTER_CODE=1234`):** Saying or typing `"1234"` (or `"one two three four"`) masks the code as `[verified]` in UI/DB/OLED logs, unlocks all desktop/device/LED/screen tools, transitions PIPPO to **Personal Bot Mode**, and gently fades the UI into a royal-amber gradient.
 - **Voice Termination:** Saying *"Terminate the master mode"* (or *"Switch back to guest mode"*) immediately wipes Personal Mode RAM history, re-locks tools, and returns to Guest mode.
 
-### 4. Standalone Desktop App, Laptop-Only Mode & Windows Automation ([app_launcher.py](app_launcher.py), [launch_app.py](launch_app.py), [laptop_mode.py](laptop_mode.py))
+### 3. Standalone Desktop App, Laptop-Only Mode & Windows Automation ([app_launcher.py](app_launcher.py), [launch_app.py](launch_app.py), [laptop_mode.py](laptop_mode.py))
 - **Clean Assistant Workspace:** Centered large animated eyes, collapsible ChatGPT-style history sidebar (`☰`), compact chat feed, browser `MediaRecorder` mic button, and `Ctrl+C` terminal teardown.
 - **Standalone Laptop-Only Mode (`laptop_mode.py`):** Run `python laptop_mode.py` (or `python laptop_mode.py --cli`) to use PIPPO purely on your laptop without Arduino hardware.
 - **Apps, Clock, Sound & Brightness:** Instant Windows launching for Spotify, Chrome, Edge, VS Code, WhatsApp, Calculator, Notepad, File Explorer, Terminal, Settings, Paint, Camera, and **Clock** (`clock_control` for Stopwatch & Timer), plus `device_control` for speaker volume and display brightness.
@@ -55,7 +43,7 @@ Starts every launch cleanly on **Main PIPPO**, while letting you switch characte
 - **4-Color Arduino LED Control (`led_control`):** Supports Green (`D7`), Red (`D8`), Blue (`D9`), and Yellow (`D10`) individually, in combinations, with exclusions (e.g., *"turn on every LED except blue"*), `blink`, and `chase`.
 - **Living Emotion Engine ([pippo_life.py](pippo_life.py)):** Tracks PIPPO's dynamic mood, energy, warmth, and personal boundaries so he responds like a living companion rather than a servant.
 
-### 5. Quota-Resilient Multi-Model AI & Synced Speech ([bridge.py](bridge.py))
+### 4. Quota-Resilient Multi-Model AI & Synced Speech ([bridge.py](bridge.py))
 - **STT:** Groq Whisper (`whisper-large-v3-turbo`) with `"Pippo"` wake-word prompt biasing & `"people"` misrecognition normalization.
 - **LLM Chain:** Google Gemini (`gemini-3.5-flash-lite` -> `gemini-flash-latest` -> `gemini-3.5-flash` -> `gemini-3.6-flash`) with automatic Groq failover (`openai/gpt-oss-20b`, `qwen/qwen3.8-27b`).
 - **TTS:** Microsoft `edge-tts` (`WordBoundary` timing + `ffmpeg` `24 kHz` PCM playback via `sounddevice`) with automatic offline `pyttsx3` SAPI5 fallback.
@@ -117,6 +105,13 @@ python pippo_daemon.py --install-startup
 ```
 Adds a silent `pythonw.exe` background listener (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\PippoWakeDaemon.vbs`). While idle, PIPPO sleeps (`z Z`) on the OLED; tapping `D2` wakes the desktop app automatically and returns PIPPO to sleep after `IDLE_TIMEOUT_SECONDS` (`240s`). Remove anytime with `python pippo_daemon.py --remove-startup`.
 
+### Run Standalone Laptop-Only Mode (No Arduino Required)
+```powershell
+python laptop_mode.py               # Opens Desktop App UI without Arduino
+python laptop_mode.py --cli         # Terminal-only chat & voice mode
+python laptop_mode.py --no-browser  # Headless local server only
+```
+
 ### Run Server or Standalone CLI Directly
 ```powershell
 python server.py                  # FastAPI + Arduino bridge (set RUN_BRIDGE=0 for UI/API only)
@@ -128,43 +123,44 @@ python bridge.py --fresh          # Start without loading previous memory
 ```
 
 ### API & WebSocket Endpoints ([server.py](server.py))
-- `GET /api/health` & `GET /api/status` — Health, active persona, Master lock status, port, and models
+- `GET /api/health` & `GET /api/status` — Health, Personal Mode lock status, port, and models
 - `GET /api/settings` & `PATCH /api/settings` — Read/update bot identity & personality
-- `GET /api/personas` & `POST /api/persona` — List and switch active character (`pippo`, `girlfriend`, `tsundere`, `bro`, `mature`, `coach`)
 - `POST /api/ask` & `POST /api/voice` — Send desktop text or WebM voice recordings
-- `GET /api/sessions` & `POST /api/chat/reset` — List chat sessions or start a fresh context (re-locks Master mode)
+- `GET /api/sessions` & `POST /api/chat/reset` — List chat sessions or start a fresh context (re-locks Personal Mode)
 - `GET /api/turns`, `PATCH /api/turns/{id}`, `DELETE /api/turns/{id}`, `GET /api/export?format=json|csv` — Search, star, tag, annotate, and export SQLite history
 - `GET /api/apps`, `POST /api/apps/open`, `POST /api/apps/url`, `POST /api/media/control` — Launcher & hardware media controls
 - `POST /api/ui_ready` & `POST /api/shutdown` — Lifecycle synchronization & clean shutdown
-- `WS /ws/live` — Live stream for `status`, `subtitle`, `persona`, `owner_verified`, `action`, `turn`, `memory_reset`, `sleep`, and `shutdown`
+- `WS /ws/live` — Live stream for `status`, `subtitle`, `owner_verified`, `action`, `turn`, `memory_reset`, `sleep`, and `shutdown`
 
 ---
 
 ## Project Structure
 
 ```text
-voice-assistant/
+pippo-ai-agent/
 ├── arduino_voice_bot/
-│   └── arduino_voice_bot.ino   # Uno firmware (OLED animations, 6 persona faces, D2 cooldown)
+│   └── arduino_voice_bot.ino   # Uno firmware (OLED animations, 4-color LED mask, PROGMEM SRAM optimization)
 ├── static/
 │   ├── index.html              # PIPPO Desktop App UI (Assistant & Apps tabs)
-│   ├── styles.css              # 10 UI themes, floating hearts & CSS OLED eye animations
-│   └── app.js                  # WebSocket client, character bar, sidebar, mic & search
+│   ├── styles.css              # UI themes & CSS OLED eye animations
+│   └── app.js                  # WebSocket client, sidebar, mic & search
 ├── tests/
 │   ├── test_milestone1.py      # SQLite CRUD & controller tests
 │   ├── test_milestone2.py      # Memory recall, REST API & WebSocket lifecycle tests
 │   ├── test_milestone3.py      # Static UI serving, identity settings & launcher tests
 │   ├── test_milestone4.py      # Idle sleep & 1-tap wake daemon tests
-│   ├── test_app_launcher.py    # App launcher, Master auth, termination & Ctrl+C tests
-│   └── test_personas.py        # 6 personas, voice switching, dynamic TTS & tool isolation tests
-├── app_launcher.py             # Windows app, website & Win32 media/volume controller
-├── bridge.py                   # Serial bridge, STT, Gemini/Groq fallback, TTS & word sync
+│   ├── test_app_launcher.py    # App launcher, Personal Mode auth, termination & Ctrl+C tests
+│   ├── test_voiceprint.py      # Stealth auth & sidebar tests
+│   └── test_new_features.py    # Clock, site search, email, 4-LED mask, life state & STT tests
+├── app_launcher.py             # Windows apps, Clock, WhatsApp read/call, email, site search, volume/brightness & screen capture
+├── bridge.py                   # Serial bridge, STT + Pippo normalization, Gemini/Groq fallback, screen vision & TTS
 ├── db.py                       # SQLite persistence (WAL mode) & cross-session recall
+├── laptop_mode.py              # Standalone laptop-only launcher (--cli / --no-browser, no Arduino needed)
 ├── launch_app.py               # Standalone Desktop App window launcher & clean teardown
-├── personas.py                 # Switchable character definitions, voices, themes & commands
 ├── pippo_daemon.py             # Background D2 1-tap wake daemon & Windows Startup helper
+├── pippo_life.py               # Dynamic mood, energy, warmth & personal boundary state engine
 ├── server.py                   # FastAPI + WebSocket backend
-├── voice_auth.py               # Secret-code masking, Master unlock/termination matchers
+├── voice_auth.py               # Secret-code masking, Personal Mode unlock/termination matchers
 ├── requirements.txt            # Python dependencies
 ├── .env.example                # Configuration template
 └── .gitignore
